@@ -65,6 +65,24 @@ async function main() {
   dCtx.lineWidth = 8;
   dCtx.strokeRect(40, 40, mW - 80, mH - 80);
 
+  const glow = createCanvas(600, 600);
+  const gCtx = glow.getContext('2d');
+  gCtx.fillStyle = '#000000';
+  gCtx.fillRect(0, 0, 600, 600);
+  gCtx.fillStyle = '#ffd166';
+  gCtx.beginPath();
+  gCtx.arc(300, 300, 180, 0, Math.PI * 2);
+  gCtx.fill();
+
+  const glowMask = createCanvas(600, 600);
+  const gmCtx = glowMask.getContext('2d');
+  gmCtx.fillStyle = '#000000';
+  gmCtx.fillRect(0, 0, 600, 600);
+  gmCtx.fillStyle = '#ffffff';
+  gmCtx.beginPath();
+  gmCtx.arc(300, 300, 220, 0, Math.PI * 2);
+  gmCtx.fill();
+
   const marketPsd: Psd = {
     width: mW,
     height: mH,
@@ -86,6 +104,14 @@ async function main() {
       { name: 'Demo Photo 1', left: 150, top: 120, clipping: true, canvas: demo1 as unknown as HTMLCanvasElement },
       { name: 'Frame 2', left: 1950, top: 120, canvas: f2 as unknown as HTMLCanvasElement },
       { name: 'Demo Photo 2', left: 1950, top: 120, clipping: true, canvas: demo2 as unknown as HTMLCanvasElement },
+      {
+        name: 'Warm Bokeh Glow',
+        left: 1500,
+        top: 300,
+        blendMode: 'screen',
+        canvas: glow as unknown as HTMLCanvasElement,
+        mask: { left: 1500, top: 300, right: 2100, bottom: 900, canvas: glowMask as unknown as HTMLCanvasElement },
+      },
       { name: 'Gold Frame Overlay', left: 0, top: 0, canvas: decor as unknown as HTMLCanvasElement },
     ],
   };
@@ -108,7 +134,19 @@ async function main() {
   assert.strictEqual(batchRes.imported[0].categoryLabel, '005 HALDI');
   const importedMarketTpl = batchRes.imported[0];
   assert.strictEqual(importedMarketTpl.slots.length, 2);
-  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category & 2 clipping-mask slots.');
+  assert(
+    importedMarketTpl.backgroundLayerPath && fs.existsSync(importedMarketTpl.backgroundLayerPath),
+    'Market PSD backgroundLayerPath should exist'
+  );
+  assert(
+    importedMarketTpl.overlayLayerPath && fs.existsSync(importedMarketTpl.overlayLayerPath),
+    'Market PSD overlayLayerPath (with screen glow & mask) should exist'
+  );
+  assert(
+    importedMarketTpl.previewPath && fs.existsSync(importedMarketTpl.previewPath),
+    'Market PSD preview.png should exist'
+  );
+  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category, screen+mask overlay & 2 clipping-mask slots.');
 
   console.log('4) Generating sample wedding photos & running Auto-Design...');
   const photos = [];

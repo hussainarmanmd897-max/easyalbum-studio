@@ -109,6 +109,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   }
 
   const tplDir = template ? template.psdFilePath.replace(/[\\/][^\\/]+$/, '') : '';
+  const isMarketPsd = template?.source === 'market-psd';
 
   const handlePointerDown = (
     e: React.PointerEvent,
@@ -188,7 +189,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
           />
         )}
-        {sheet.customBgColor && (
+        {!isMarketPsd && sheet.customBgColor && (
           <div
             style={{
               backgroundColor: sheet.customBgColor,
@@ -216,11 +217,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const maskUrl = slot.maskFile ? mediaUrl(`${tplDir}/${slot.maskFile}`) : undefined;
 
           const refScale = canvasH / 3600;
-          const borderPx = placement?.borderWidth
+          const borderPx = !isMarketPsd && placement?.borderWidth
             ? Math.max(1, placement.borderWidth * refScale)
             : 0;
-          const cornerPx = placement?.cornerRadius ? placement.cornerRadius * refScale : 0;
-          const shadowPx = placement?.shadowBlur ? placement.shadowBlur * refScale : 0;
+          const cornerPx = !isMarketPsd && placement?.cornerRadius ? placement.cornerRadius * refScale : 0;
+          const shadowPx = !isMarketPsd && placement?.shadowBlur ? placement.shadowBlur * refScale : 0;
 
           // Calculate cover-fit image dimensions in px so panning/zooming matches exportEngine
           let imgStyle: React.CSSProperties = {};
@@ -308,7 +309,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 }
               }}
               className={`group absolute cursor-pointer overflow-hidden transition-shadow ${
-                photo ? 'bg-zinc-900' : 'bg-zinc-800/75'
+                photo ? 'bg-transparent' : 'bg-zinc-800/45'
               }`}
             >
               {photo ? (

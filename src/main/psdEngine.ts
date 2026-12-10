@@ -144,7 +144,85 @@ function flattenLayerTree(
   return out;
 }
 
-function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 72): string | undefined {
+function mapPsdBlendMode(mode?: string): GlobalCompositeOperation {
+  switch (mode) {
+    case 'multiply':
+      return 'multiply';
+    case 'screen':
+      return 'screen';
+    case 'overlay':
+      return 'overlay';
+    case 'darken':
+      return 'darken';
+    case 'lighten':
+      return 'lighten';
+    case 'color dodge':
+      return 'color-dodge';
+    case 'color burn':
+      return 'color-burn';
+    case 'hard light':
+      return 'hard-light';
+    case 'soft light':
+      return 'soft-light';
+    case 'difference':
+      return 'difference';
+    case 'exclusion':
+      return 'exclusion';
+    case 'hue':
+      return 'hue';
+    case 'saturation':
+      return 'saturation';
+    case 'color':
+      return 'color';
+    case 'luminosity':
+      return 'luminosity';
+    default:
+      return 'source-over';
+  }
+}
+
+function getMaskedLayerCanvas(layer: Layer): Canvas | null {
+  if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
+    return null;
+  }
+  const src = layer.canvas as unknown as Canvas;
+  if (!layer.mask || layer.mask.disabled || !layer.mask.canvas) {
+    return src;
+  }
+  const maskCanvas = layer.mask.canvas as unknown as Canvas;
+  if (maskCanvas.width === 0 || maskCanvas.height === 0) return src;
+
+  const lx = layer.left ?? 0;
+  const ly = layer.top ?? 0;
+  const mx = layer.mask.left ?? lx;
+  const my = layer.mask.top ?? ly;
+  const w = src.width;
+  const h = src.height;
+
+  const masked = createCanvas(w, h);
+  const ctx = masked.getContext('2d');
+  ctx.drawImage(src, 0, 0);
+
+  // Convert Photoshop grayscale RGB mask into alpha channel
+  const mTmp = createCanvas(w, h);
+  const mctx = mTmp.getContext('2d');
+  const def = layer.mask.defaultColor === 255 ? 255 : 0;
+  mctx.fillStyle = `rgb(${def},${def},${def})`;
+  mctx.fillRect(0, 0, w, h);
+  mctx.drawImage(maskCanvas, mx - lx, my - ly);
+  const mData = mctx.getImageData(0, 0, w, h);
+  const d = mData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i + 3] = d[i]; // grayscale luminance -> alpha
+  }
+  mctx.putImageData(mData, 0, 0);
+
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.drawImage(mTmp, 0, 0);
+  return masked;
+}
+
+function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 48): string | undefined {
   if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
     return undefined;
   }
@@ -155,13 +233,15 @@ function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 72): string | undefi
   const thumb = createCanvas(w, h);
   const ctx = thumb.getContext('2d');
   ctx.drawImage(src, 0, 0, w, h);
-  return thumb.toDataURL('image/png');
+  return thumb.toDataURL('image/jpeg', 0.72);
 }
+
+let lastParsedPsdCache: { path: string; psd: Psd } | null = null;
 
 function compositePsdToCanvas(
   psd: Psd,
   excludeIds: Set<string> = new Set(),
-  maxOutWidth = 3600
+  maxOutWidth = 2400
 ): Canvas {
   const scale = Math.min(maxOutWidth / Math.max(1, psd.width), 1);
   const w = Math.max(1, Math.round(psd.width * scale));
@@ -205,17 +285,18 @@ function compositePsdToCanvas(
         continue;
       }
 
-      if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
+      const layerCanvas = getMaskedLayerCanvas(layer);
+      if (!layerCanvas) {
         if (!layer.clipping) activeClipBase = null;
         continue;
       }
 
       const lx = (layer.left ?? 0) * scale;
       const ly = (layer.top ?? 0) * scale;
-      const layerCanvas = layer.canvas as unknown as Canvas;
       const lw = layerCanvas.width * scale;
       const lh = layerCanvas.height * scale;
       const alpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
+      const blendOp = mapPsdBlendMode(layer.blendMode);
 
       if (layer.clipping && activeClipBase) {
         cctx.clearRect(0, 0, w, h);
@@ -231,11 +312,15 @@ function compositePsdToCanvas(
         cctx.globalCompositeOperation = 'source-in';
         cctx.globalAlpha = alpha;
         cctx.drawImage(layerCanvas, lx, ly, lw, lh);
+        ctx.save();
+        ctx.globalCompositeOperation = blendOp;
         ctx.drawImage(clipTmp, 0, 0);
+        ctx.restore();
       } else {
         activeClipBase = { canvas: layerCanvas, left: lx, top: ly, width: lw, height: lh };
         ctx.save();
         ctx.globalAlpha = alpha;
+        ctx.globalCompositeOperation = blendOp;
         ctx.drawImage(layerCanvas, lx, ly, lw, lh);
         ctx.restore();
       }
@@ -255,6 +340,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     skipThumbnail: true,
     throwForMissingFeatures: false,
   });
+  lastParsedPsdCache = { path: psdPath, psd };
 
   const canvasArea = Math.max(1, psd.width * psd.height);
   const flat = flattenLayerTree(psd.children);
@@ -322,6 +408,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     }
   }
 
+  const includeThumbs = flat.length <= 45;
   const layers: ParsedPsdLayerInfo[] = flat.map((node) => {
     const bounds = getLayerBounds(node.layer);
     return {
@@ -341,7 +428,10 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       blendMode: node.layer.blendMode || 'normal',
       autoDetectedSlot: autoSlotIds.has(node.id),
       isDemoClippedPhoto: demoClippedIds.has(node.id),
-      thumbnailDataUrl: renderLayerThumbnailDataUrl(node.layer, 64),
+      thumbnailDataUrl:
+        includeThumbs || autoSlotIds.has(node.id)
+          ? renderLayerThumbnailDataUrl(node.layer, 48)
+          : undefined,
     };
   });
 
@@ -393,13 +483,19 @@ export async function importMarketPsdTemplate(
   const destPsdPath = path.join(tplDir, 'source.psd');
   fs.copyFileSync(params.sourcePsdPath, destPsdPath);
 
-  const buffer = fs.readFileSync(destPsdPath);
-  const psd = readPsd(buffer, {
-    skipCompositeImageData: false,
-    skipLayerImageData: false,
-    skipThumbnail: true,
-    throwForMissingFeatures: false,
-  });
+  let psd: Psd;
+  if (lastParsedPsdCache && lastParsedPsdCache.path === params.sourcePsdPath) {
+    psd = lastParsedPsdCache.psd;
+    lastParsedPsdCache = null;
+  } else {
+    const buffer = fs.readFileSync(destPsdPath);
+    psd = readPsd(buffer, {
+      skipCompositeImageData: false,
+      skipLayerImageData: false,
+      skipThumbnail: true,
+      throwForMissingFeatures: false,
+    });
+  }
 
   const flat = flattenLayerTree(psd.children);
   const selectedSet = new Set(params.selectedSlotLayerIds);
@@ -421,41 +517,50 @@ export async function importMarketPsdTemplate(
     slotClippedMap.set(node.id, clippedPaths);
   }
 
-  // Find lowest & highest flat index among selected slots to split background vs overlay
-  let minSlotIdx = flat.length;
-  let maxSlotIdx = -1;
+  // Smart Background vs Overlay split:
+  // Any layer that sits below an overlapping slot goes into background.png so it never covers that slot;
+  // layers above all slots they overlap (or above all slots) go into overlay.png!
+  const slotEntries: Array<{ idx: number; bounds: { left: number; top: number; width: number; height: number } }> = [];
   flat.forEach((node, idx) => {
     if (selectedSet.has(node.id)) {
-      if (idx < minSlotIdx) minSlotIdx = idx;
-      if (idx > maxSlotIdx) maxSlotIdx = idx;
+      slotEntries.push({ idx, bounds: getLayerBounds(node.layer) });
     }
   });
 
-  // Build background (all non-slot, non-demo layers appearing before or around slots)
-  // and overlay (all non-slot, non-demo layers appearing after the first slot's stack? Wait:
-  // Any layer AFTER a slot that is NOT another slot/demo photo is decor/frame/text over slots!)
+  const minSlotIdx = slotEntries.length ? slotEntries[0].idx : flat.length;
   const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
   const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
+
+  const overlapsRect = (
+    a: { left: number; top: number; width: number; height: number },
+    b: { left: number; top: number; width: number; height: number }
+  ) =>
+    a.left < b.left + b.width &&
+    a.left + a.width > b.left &&
+    a.top < b.top + b.height &&
+    a.top + a.height > b.top;
 
   flat.forEach((node, idx) => {
     if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) return;
     if (node.isGroup) return;
-    if (idx <= minSlotIdx) {
-      // Below all slots -> background only
+    const lb = getLayerBounds(node.layer);
+    const sitsBelowASlot = slotEntries.some(
+      (s) => idx < s.idx && (lb.width === 0 || overlapsRect(lb, s.bounds))
+    );
+    if (sitsBelowASlot || idx <= minSlotIdx) {
       overlayExclude.add(node.id);
     } else {
-      // Above first slot -> overlay decor/borders/text
       bgExclude.add(node.id);
     }
   });
 
-  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 3600);
-  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 3600);
+  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 2400);
+  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 2400);
 
   const bgPath = path.join(tplDir, 'background.png');
   const overlayPath = path.join(tplDir, 'overlay.png');
-  await sharp(bgCanvas.toBuffer('image/png')).png().toFile(bgPath);
-  await sharp(overlayCanvas.toBuffer('image/png')).png().toFile(overlayPath);
+  await sharp(bgCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(bgPath);
+  await sharp(overlayCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(overlayPath);
 
   // Extract slots + alpha masks
   const slots: TemplateSlot[] = [];
@@ -500,40 +605,43 @@ export async function importMarketPsdTemplate(
     slotNum++;
   }
 
-  // Generate clean template gallery preview PNG (max 720px wide)
+  // Generate gallery preview PNG using original Photoshop composite (psd.canvas) when available
+  // so the template thumbnail looks 100% authentic to the original PSD!
   const previewScale = Math.min(720 / psd.width, 360 / psd.height, 1);
   const pw = Math.max(1, Math.round(psd.width * previewScale));
   const ph = Math.max(1, Math.round(psd.height * previewScale));
   const previewCanvas = createCanvas(pw, ph);
   const pctx = previewCanvas.getContext('2d');
+  pctx.imageSmoothingEnabled = true;
+  pctx.imageSmoothingQuality = 'high';
   pctx.fillStyle = '#18181b';
   pctx.fillRect(0, 0, pw, ph);
-  pctx.drawImage(bgCanvas, 0, 0, pw, ph);
 
-  // Draw dashed slot indicators on preview
+  if (psd.canvas) {
+    pctx.drawImage(psd.canvas as unknown as Canvas, 0, 0, pw, ph);
+  } else {
+    pctx.drawImage(bgCanvas, 0, 0, pw, ph);
+    pctx.drawImage(overlayCanvas, 0, 0, pw, ph);
+  }
+
+  // Subtle corner slot numbers only (never obscures the original PSD design!)
   for (let i = 0; i < slots.length; i++) {
     const s = slots[i];
     const sx = s.x * previewScale;
     const sy = s.y * previewScale;
-    const sw = s.width * previewScale;
-    const sh = s.height * previewScale;
     pctx.save();
-    pctx.fillStyle = 'rgba(212, 175, 55, 0.22)';
-    pctx.strokeStyle = 'rgba(245, 196, 81, 0.9)';
-    pctx.lineWidth = 2;
-    pctx.fillRect(sx, sy, sw, sh);
-    pctx.strokeRect(sx, sy, sw, sh);
-    pctx.fillStyle = '#fef3c7';
-    pctx.font = 'bold 14px sans-serif';
+    pctx.fillStyle = 'rgba(24, 24, 27, 0.78)';
+    pctx.fillRect(sx + 4, sy + 4, 20, 16);
+    pctx.fillStyle = '#fbbf24';
+    pctx.font = 'bold 10px sans-serif';
     pctx.textAlign = 'center';
     pctx.textBaseline = 'middle';
-    pctx.fillText(`Photo ${i + 1}`, sx + sw / 2, sy + sh / 2);
+    pctx.fillText(`${i + 1}`, sx + 14, sy + 12);
     pctx.restore();
   }
-  pctx.drawImage(overlayCanvas, 0, 0, pw, ph);
 
   const previewPath = path.join(tplDir, 'preview.png');
-  await sharp(previewCanvas.toBuffer('image/png')).png().toFile(previewPath);
+  await sharp(previewCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(previewPath);
 
   const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
 

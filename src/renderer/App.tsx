@@ -1488,6 +1488,7 @@ export default function App() {
           onApplyAdjustmentsToSheet={handleApplyAiCorrectionToSheet}
           onUpdateSheet={updateSheet}
           onAddTextOverlay={handleAddTextOverlay}
+          isDesignLocked={activeTemplate?.source === 'market-psd'}
         />
       </div>
 

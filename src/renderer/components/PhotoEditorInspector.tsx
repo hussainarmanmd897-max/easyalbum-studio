@@ -4,6 +4,7 @@ import {
   ClipboardPaste,
   FlipHorizontal2,
   FlipVertical2,
+  Lock,
   Palette,
   RotateCcw,
   RotateCw,
@@ -35,6 +36,7 @@ interface PhotoEditorInspectorProps {
   onApplyAdjustmentsToSheet: (adj: PhotoAdjustments) => void;
   onUpdateSheet: (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => void;
   onAddTextOverlay: (presetText?: string) => void;
+  isDesignLocked?: boolean;
 }
 
 const PRESET_CARDS: Array<{ id: ColorPreset; label: string }> = [
@@ -71,6 +73,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   onApplyAdjustmentsToSheet,
   onUpdateSheet,
   onAddTextOverlay,
+  isDesignLocked = false,
 }) => {
   const [tab, setTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
 
@@ -124,6 +127,13 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
           Sheet &amp; Text
         </button>
       </div>
+
+      {isDesignLocked && (
+        <div className="flex items-center gap-1.5 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[10px] font-medium text-sky-200">
+          <Lock className="h-3 w-3 shrink-0 text-sky-400" />
+          <span>Market PSD design locked — change &amp; adjust photos only</span>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-3.5">
         {tab === 'photo' && (
@@ -396,6 +406,18 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 </div>
 
                 {/* Frame Graphics: Border, Radius, Shadow, Opacity */}
+                {isDesignLocked ? (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
+                    <div className="mb-1 flex items-center gap-1.5 font-semibold text-zinc-300">
+                      <Lock className="h-3 w-3 text-sky-400" />
+                      Frame Design Locked
+                    </div>
+                    <p className="text-[10px] text-zinc-500">
+                      Original PSD frames, borders, shadows, and masks are preserved. Use Crop &amp;
+                      Zoom above to adjust your photo inside the frame.
+                    </p>
+                  </div>
+                ) : (
                 <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
                   <div className="text-[11px] font-semibold text-zinc-300">
                     Frame Borders &amp; Effects
@@ -483,6 +505,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     />
                   </div>
                 </div>
+                )}
               </>
             ) : (
               <p className="text-[11px] text-zinc-500">Select a frame on the sheet first.</p>
@@ -505,6 +528,19 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
             </div>
 
             {/* Sheet Background Tint Override */}
+            {isDesignLocked ? (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
+                <div className="mb-1 flex items-center gap-1.5 font-semibold text-zinc-300">
+                  <Lock className="h-3 w-3 text-sky-400" />
+                  Market PSD Artwork Locked
+                </div>
+                <p className="text-[10px] text-zinc-500">
+                  Backgrounds, overlays, text, and decorative layers from the original PSD cannot be
+                  altered here. Click any frame on the sheet to swap or adjust photos.
+                </p>
+              </div>
+            ) : (
+            <>
             <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-300">
@@ -708,6 +744,8 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 </div>
               </div>
             ))}
+            </>
+            )}
           </div>
         )}
       </div>
