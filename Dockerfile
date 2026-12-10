@@ -18,11 +18,11 @@ COPY . .
 RUN npm run build
 
 ENV HOST=0.0.0.0
-ENV PORT=7860
+ENV PORT=10000
 ENV EASYALBUM_DATA_DIR=/tmp/easyalbum-cloud-data
 
 RUN mkdir -p /tmp/easyalbum-cloud-data && chmod 777 /tmp/easyalbum-cloud-data
 
-EXPOSE 7860
+EXPOSE 10000
 
-CMD ["npx", "tsx", "src/server/localServer.ts"]
+CMD ["npm", "start"]

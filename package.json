@@ -8,7 +8,8 @@
     "dev:vite": "vite",
     "localhost": "tsx src/server/localServer.ts",
     "build": "vite build && tsc -p tsconfig.electron.json",
-    "start": "npm run build && electron .",
+    "start": "tsx src/server/localServer.ts",
+    "start:desktop": "npm run build && electron .",
     "package:win": "npm run build && electron-builder --win --x64",
     "test:engine": "tsx scripts/test-engine.ts"
   },

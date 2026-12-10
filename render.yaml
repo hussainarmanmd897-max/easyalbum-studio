@@ -3,6 +3,7 @@ services:
     name: easyalbum-studio
     runtime: docker
     plan: free
+    healthCheckPath: /api/settings
     envVars:
       - key: HOST
         value: 0.0.0.0

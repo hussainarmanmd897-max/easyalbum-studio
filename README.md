@@ -13,8 +13,8 @@ Offline Windows desktop & web software for **Wedding & Occasion Album Sheet Desi
 - **Used / Unused Tracking & Multi-Use**: Clearly marks `USED ×N` photos, filters `Unused Only`, and allows reusing any photo across multiple sheets.
 
 ## Running Locally
-- **Desktop App (Electron)**: Double-click `Launch EasyAlbum Studio.bat` or run `npm start`.
-- **Browser Localhost**: Run `npm run build` then `npm run localhost` and open `http://localhost:5173`.
+- **Desktop App (Electron)**: Double-click `Launch EasyAlbum Studio.bat` or run `npm run start:desktop`.
+- **Browser Localhost**: Run `npm run build` then `npm start` (or `npm run localhost`) and open `http://localhost:5173`.
 - **Windows Installer (.exe)**: `npm run package:win` (outputs to `release/`).
 
 ## Free Hosting for Sharing with a Friend
