@@ -1,0 +1,69 @@
+{
+  "name": "easyalbum-studio",
+  "version": "1.0.0",
+  "description": "Offline Wedding & Occasion Album Sheet Designer with Market PSD Template Import and Photoshop-aligned PSD/JPEG Export",
+  "main": "dist-electron/main/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"tsc -p tsconfig.electron.json && electron . --dev\"",
+    "dev:vite": "vite",
+    "localhost": "tsx src/server/localServer.ts",
+    "build": "vite build && tsc -p tsconfig.electron.json",
+    "start": "npm run build && electron .",
+    "package:win": "npm run build && electron-builder --win --x64",
+    "test:engine": "tsx scripts/test-engine.ts"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.70",
+    "ag-psd": "^28.1.0",
+    "lucide-react": "^0.475.0",
+    "sharp": "^0.33.5",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.14",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@types/uuid": "^10.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.14",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.1"
+  },
+  "build": {
+    "appId": "com.easyalbum.studio",
+    "productName": "EasyAlbum Studio",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "resources/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "asarUnpack": [
+      "node_modules/sharp/**/*",
+      "node_modules/@img/**/*",
+      "node_modules/@napi-rs/**/*"
+    ]
+  }
+}

@@ -1,0 +1,252 @@
+export type OccasionCategory =
+  | 'Wedding'
+  | 'Haldi'
+  | 'Mehendi'
+  | 'Sangeet'
+  | 'Engagement'
+  | 'Reception'
+  | 'Pre-Wedding'
+  | 'Birthday'
+  | 'Anniversary'
+  | 'General';
+
+export const OCCASION_CATEGORIES: OccasionCategory[] = [
+  'Wedding',
+  'Haldi',
+  'Mehendi',
+  'Sangeet',
+  'Engagement',
+  'Reception',
+  'Pre-Wedding',
+  'Birthday',
+  'Anniversary',
+  'General',
+];
+
+export interface AlbumSizePreset {
+  id: string;
+  label: string;
+  widthIn: number;
+  heightIn: number;
+  dpi: number;
+  widthPx: number;
+  heightPx: number;
+  isSpread: boolean;
+  description: string;
+}
+
+export interface TemplateSlot {
+  id: string;
+  name: string;
+  /** Index path into the original PSD children tree (e.g. [0, 2]) */
+  layerPath: number[];
+  /** Indices of clipped demo-photo layers in the original PSD right above this slot */
+  clippedLayerPaths?: number[][];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  orientation: 'landscape' | 'portrait' | 'square';
+  borderRadius?: number;
+  rotation?: number;
+  borderColor?: string;
+  borderWidth?: number;
+  shadow?: boolean;
+  /** Optional relative path to PNG alpha mask extracted from irregular PSD shape/mask */
+  maskFile?: string;
+  /** Optional relative path to rendered frame/decor above this slot */
+  fitMode: 'cover' | 'contain';
+}
+
+export interface AlbumTemplate {
+  id: string;
+  name: string;
+  source: 'builtin' | 'market-psd';
+  occasion: OccasionCategory;
+  /** Optional custom folder/ceremony tag (e.g. "005 HALDI", "006 SUBHAVIVAHA") */
+  categoryLabel?: string;
+  sizePresetId: string;
+  widthPx: number;
+  heightPx: number;
+  dpi: number;
+  psdFilePath: string;
+  previewPath: string;
+  /** Flattened static layers below photo slots (for fast editor canvas) */
+  backgroundLayerPath?: string;
+  /** Flattened static layers above photo slots (for fast editor canvas) */
+  overlayLayerPath?: string;
+  /** Optional per-slot static layer rendering for complex interleaved market PSDs */
+  backgroundColor?: string;
+  slots: TemplateSlot[];
+  createdAt: string;
+}
+
+export interface ParsedPsdLayerInfo {
+  id: string;
+  path: number[];
+  name: string;
+  depth: number;
+  isGroup: boolean;
+  hidden: boolean;
+  clipping: boolean;
+  hasClippedAbove: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  opacity: number;
+  blendMode: string;
+  autoDetectedSlot: boolean;
+  isDemoClippedPhoto: boolean;
+  /** Small data URL preview of this individual layer */
+  thumbnailDataUrl?: string;
+}
+
+export interface ParsedPsdInspection {
+  sourcePsdPath: string;
+  fileName: string;
+  widthPx: number;
+  heightPx: number;
+  dpi: number;
+  suggestedSizePresetId: string;
+  previewDataUrl: string;
+  layers: ParsedPsdLayerInfo[];
+  detectedSlotLayerIds: string[];
+}
+
+export interface PhotoItem {
+  id: string;
+  filePath: string;
+  fileName: string;
+  occasion: OccasionCategory;
+  width: number;
+  height: number;
+  orientation: 'landscape' | 'portrait' | 'square';
+  thumbnailPath: string;
+}
+
+export type ColorPreset =
+  | 'none'
+  | 'warm'
+  | 'cinematic-gold'
+  | 'royal-warm'
+  | 'pastel-airy'
+  | 'moody'
+  | 'matte-film'
+  | 'bw'
+  | 'sepia'
+  | 'vivid';
+
+export type SkinSmoothLevel = 'none' | 'light' | 'medium' | 'heavy';
+
+export interface PhotoAdjustments {
+  brightness: number; // -50 to 50
+  contrast: number;   // -50 to 50
+  saturation: number; // -50 to 50
+  warmth: number;     // -50 to 50
+  highlights?: number; // -50 to 50
+  shadows?: number;    // -50 to 50
+  vibrance?: number;   // -50 to 50
+  tint?: number;       // -50 to 50
+  sharpness?: number;  // 0 to 100
+  vignette?: number;   // 0 to 100
+  preset: ColorPreset;
+  skinSmooth?: SkinSmoothLevel;
+  autoColor?: boolean;
+}
+
+export interface SlotPlacement {
+  slotId: string;
+  photoId: string | null;
+  zoom: number;    // 1.0 = cover fit
+  panX: number;    // -1 to 1
+  panY: number;    // -1 to 1
+  rotation: number; // degrees
+  flipH: boolean;
+  flipV?: boolean;
+  /** Per-slot frame graphics (editable directly inside EasyAlbum) */
+  borderWidth?: number; // px at 300 DPI reference (0..40)
+  borderColor?: string;
+  cornerRadius?: number; // px at 300 DPI reference (0..300)
+  shadowBlur?: number; // 0..60
+  opacity?: number; // 0.1..1
+  adjustments: PhotoAdjustments;
+}
+
+export interface TextOverlay {
+  id: string;
+  text: string;
+  /** Normalized 0..1 coordinates on sheet */
+  x: number;
+  y: number;
+  fontSize: number; // px at 300 DPI reference
+  fontFamily: string;
+  color: string;
+  align: 'left' | 'center' | 'right';
+  bold: boolean;
+  italic: boolean;
+}
+
+export interface AlbumSheet {
+  id: string;
+  sheetNumber: number;
+  title: string;
+  occasion: OccasionCategory;
+  templateId: string;
+  placements: Record<string, SlotPlacement>;
+  textOverlays: TextOverlay[];
+  /** Optional custom sheet background tint/color override */
+  customBgColor?: string;
+  customBgOpacity?: number;
+}
+
+export interface AlbumProject {
+  id: string;
+  name: string;
+  clientName: string;
+  occasion: OccasionCategory;
+  sizePreset: AlbumSizePreset;
+  photos: PhotoItem[];
+  sheets: AlbumSheet[];
+  /** Tracks photos placed directly into live Adobe Photoshop sheets (supports multi-use counts) */
+  photoshopUsedCounts?: Record<string, number>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExportRequest {
+  project: AlbumProject;
+  sheetIds: string[];
+  outputDir: string;
+  exportJpeg: boolean;
+  exportPsd: boolean;
+  jpegQuality: number; // 75..100
+  exportDpi: number;   // e.g. 300
+  generatePhotoshopJsx: boolean;
+  exportProofPdf?: boolean;
+  createZipBundle?: boolean;
+}
+
+export interface ExportResultItem {
+  sheetId: string;
+  sheetNumber: number;
+  jpegPath?: string;
+  psdPath?: string;
+  jsxPath?: string;
+  proofPdfPath?: string;
+  zipPath?: string;
+}
+
+export interface ExportProgressEvent {
+  current: number;
+  total: number;
+  sheetTitle: string;
+  stage: 'rendering' | 'writing-jpeg' | 'writing-psd' | 'done';
+}
+
+export interface AppSettings {
+  photoshopExePath: string;
+  defaultExportDir: string;
+  defaultDpi: number;
+}

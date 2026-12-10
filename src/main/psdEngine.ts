@@ -1,0 +1,1371 @@
+import fs from 'fs';
+import path from 'path';
+import { createCanvas, loadImage, Canvas, SKRSContext2D } from '@napi-rs/canvas';
+import {
+  initializeCanvas,
+  readPsd,
+  writePsdBuffer,
+  Layer,
+  Psd,
+} from 'ag-psd';
+import sharp from 'sharp';
+import { v4 as uuidv4 } from 'uuid';
+import { ALBUM_SIZE_PRESETS, getOrientation, matchNearestSizePreset } from '../shared/presets';
+import {
+  AlbumSheet,
+  AlbumTemplate,
+  OccasionCategory,
+  ParsedPsdInspection,
+  ParsedPsdLayerInfo,
+  TemplateSlot,
+} from '../shared/types';
+import { getTemplatesDir } from './paths';
+
+let canvasInitialized = false;
+
+export function initAgPsdCanvas(): void {
+  if (canvasInitialized) return;
+  initializeCanvas(
+    (width: number, height: number) =>
+      createCanvas(Math.max(1, width), Math.max(1, height)) as unknown as HTMLCanvasElement
+  );
+  canvasInitialized = true;
+}
+
+function getLayerBounds(layer: Layer): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+} {
+  const left = layer.left ?? 0;
+  const top = layer.top ?? 0;
+  const right = layer.right ?? (layer.canvas ? left + layer.canvas.width : left);
+  const bottom = layer.bottom ?? (layer.canvas ? top + layer.canvas.height : top);
+  return {
+    left,
+    top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
+
+function layerIdFromPath(p: number[]): string {
+  return `L-${p.join('.')}`;
+}
+
+function isLikelySlotName(name: string): boolean {
+  return /\b(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape)\b/i.test(
+    name
+  );
+}
+
+interface FlatLayerNode {
+  id: string;
+  path: number[];
+  layer: Layer;
+  depth: number;
+  isGroup: boolean;
+  parentPath: number[];
+  siblingIndex: number;
+  siblings: Layer[];
+}
+
+function flattenLayerTree(
+  children: Layer[] | undefined,
+  parentPath: number[] = [],
+  depth = 0
+): FlatLayerNode[] {
+  if (!children) return [];
+  const out: FlatLayerNode[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const layer = children[i];
+    const currentPath = [...parentPath, i];
+    const isGroup = Array.isArray(layer.children);
+    out.push({
+      id: layerIdFromPath(currentPath),
+      path: currentPath,
+      layer,
+      depth,
+      isGroup,
+      parentPath,
+      siblingIndex: i,
+      siblings: children,
+    });
+    if (isGroup && layer.children) {
+      out.push(...flattenLayerTree(layer.children, currentPath, depth + 1));
+    }
+  }
+  return out;
+}
+
+function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 72): string | undefined {
+  if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
+    return undefined;
+  }
+  const src = layer.canvas as unknown as Canvas;
+  const scale = Math.min(maxDim / src.width, maxDim / src.height, 1);
+  const w = Math.max(1, Math.round(src.width * scale));
+  const h = Math.max(1, Math.round(src.height * scale));
+  const thumb = createCanvas(w, h);
+  const ctx = thumb.getContext('2d');
+  ctx.drawImage(src, 0, 0, w, h);
+  return thumb.toDataURL('image/png');
+}
+
+function compositePsdToCanvas(
+  psd: Psd,
+  excludeIds: Set<string> = new Set(),
+  onlyBeforeFirstIncluded?: Set<string>
+): Canvas {
+  const w = Math.max(1, psd.width);
+  const h = Math.max(1, psd.height);
+  const out = createCanvas(w, h);
+  const ctx = out.getContext('2d');
+
+  // If onlyBeforeFirstIncluded is provided, we walk and stop or filter
+  const drawList = (children: Layer[] | undefined, parentPath: number[], parentHidden: boolean) => {
+    if (!children) return;
+    let activeClipBase: { canvas: Canvas; left: number; top: number } | null = null;
+
+    for (let i = 0; i < children.length; i++) {
+      const layer = children[i];
+      const p = [...parentPath, i];
+      const id = layerIdFromPath(p);
+      const hidden = parentHidden || !!layer.hidden;
+
+      if (onlyBeforeFirstIncluded && onlyBeforeFirstIncluded.has(id)) {
+        // Skip this slot layer & its clipped kids
+        activeClipBase = null;
+        continue;
+      }
+
+      if (excludeIds.has(id)) {
+        if (!layer.clipping) activeClipBase = null;
+        continue;
+      }
+
+      if (hidden) {
+        if (!layer.clipping) activeClipBase = null;
+        continue;
+      }
+
+      if (Array.isArray(layer.children)) {
+        activeClipBase = null;
+        // Group
+        ctx.save();
+        if (typeof layer.opacity === 'number') {
+          ctx.globalAlpha *= Math.max(0, Math.min(1, layer.opacity));
+        }
+        drawList(layer.children, p, hidden);
+        ctx.restore();
+        continue;
+      }
+
+      if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
+        if (!layer.clipping) activeClipBase = null;
+        continue;
+      }
+
+      const lx = layer.left ?? 0;
+      const ly = layer.top ?? 0;
+      const layerCanvas = layer.canvas as unknown as Canvas;
+      const alpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
+
+      if (layer.clipping && activeClipBase) {
+        // Clip this layer to activeClipBase alpha
+        const clipTmp = createCanvas(w, h);
+        const cctx = clipTmp.getContext('2d');
+        cctx.drawImage(activeClipBase.canvas, activeClipBase.left, activeClipBase.top);
+        cctx.globalCompositeOperation = 'source-in';
+        cctx.globalAlpha = alpha;
+        cctx.drawImage(layerCanvas, lx, ly);
+        ctx.drawImage(clipTmp, 0, 0);
+      } else {
+        activeClipBase = { canvas: layerCanvas, left: lx, top: ly };
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(layerCanvas, lx, ly);
+        ctx.restore();
+      }
+    }
+  };
+
+  drawList(psd.children, [], false);
+  return out;
+}
+
+export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspection> {
+  initAgPsdCanvas();
+  const buffer = fs.readFileSync(psdPath);
+  const psd = readPsd(buffer, {
+    skipCompositeImageData: false,
+    skipLayerImageData: false,
+    skipThumbnail: true,
+    throwForMissingFeatures: false,
+  });
+
+  const canvasArea = Math.max(1, psd.width * psd.height);
+  const flat = flattenLayerTree(psd.children);
+
+  const demoClippedIds = new Set<string>();
+  const autoSlotIds = new Set<string>();
+  const hasClippedAboveSet = new Set<string>();
+
+  // Pass 1: Detect clipping-mask stacks (most common in market 12x36 PSDs)
+  for (const node of flat) {
+    if (node.isGroup || node.layer.hidden || node.layer.clipping) continue;
+    const nextNodes: FlatLayerNode[] = [];
+    for (let j = node.siblingIndex + 1; j < node.siblings.length; j++) {
+      const sib = node.siblings[j];
+      if (!sib.clipping) break;
+      const sibPath = [...node.parentPath, j];
+      nextNodes.push({
+        id: layerIdFromPath(sibPath),
+        path: sibPath,
+        layer: sib,
+        depth: node.depth,
+        isGroup: Array.isArray(sib.children),
+        parentPath: node.parentPath,
+        siblingIndex: j,
+        siblings: node.siblings,
+      });
+    }
+    if (nextNodes.length > 0) {
+      const bounds = getLayerBounds(node.layer);
+      const areaRatio = (bounds.width * bounds.height) / canvasArea;
+      if (areaRatio > 0.01 && areaRatio < 0.96) {
+        hasClippedAboveSet.add(node.id);
+        autoSlotIds.add(node.id);
+        for (const cn of nextNodes) {
+          demoClippedIds.add(cn.id);
+        }
+      }
+    }
+  }
+
+  // Pass 2: Fallback if no clipping-mask slots found — look for named placeholder layers
+  if (autoSlotIds.size === 0) {
+    for (const node of flat) {
+      if (node.isGroup || node.layer.hidden || node.layer.clipping) continue;
+      const bounds = getLayerBounds(node.layer);
+      const areaRatio = (bounds.width * bounds.height) / canvasArea;
+      const name = node.layer.name || '';
+      if (areaRatio >= 0.025 && areaRatio <= 0.85 && isLikelySlotName(name)) {
+        autoSlotIds.add(node.id);
+      }
+    }
+  }
+
+  const layers: ParsedPsdLayerInfo[] = flat.map((node) => {
+    const bounds = getLayerBounds(node.layer);
+    return {
+      id: node.id,
+      path: node.path,
+      name: node.layer.name || `Layer ${node.siblingIndex + 1}`,
+      depth: node.depth,
+      isGroup: node.isGroup,
+      hidden: !!node.layer.hidden,
+      clipping: !!node.layer.clipping,
+      hasClippedAbove: hasClippedAboveSet.has(node.id),
+      left: bounds.left,
+      top: bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      opacity: node.layer.opacity ?? 1,
+      blendMode: node.layer.blendMode || 'normal',
+      autoDetectedSlot: autoSlotIds.has(node.id),
+      isDemoClippedPhoto: demoClippedIds.has(node.id),
+      thumbnailDataUrl: renderLayerThumbnailDataUrl(node.layer, 64),
+    };
+  });
+
+  // Render preview image scaled down to <= 960px wide
+  let previewCanvas: Canvas;
+  if (psd.canvas) {
+    previewCanvas = psd.canvas as unknown as Canvas;
+  } else {
+    previewCanvas = compositePsdToCanvas(psd);
+  }
+  const scale = Math.min(960 / psd.width, 480 / psd.height, 1);
+  const pw = Math.max(1, Math.round(psd.width * scale));
+  const ph = Math.max(1, Math.round(psd.height * scale));
+  const scaled = createCanvas(pw, ph);
+  scaled.getContext('2d').drawImage(previewCanvas, 0, 0, pw, ph);
+
+  const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
+
+  return {
+    sourcePsdPath: psdPath,
+    fileName: path.basename(psdPath),
+    widthPx: psd.width,
+    heightPx: psd.height,
+    dpi,
+    suggestedSizePresetId: matchNearestSizePreset(psd.width, psd.height),
+    previewDataUrl: scaled.toDataURL('image/png'),
+    layers,
+    detectedSlotLayerIds: Array.from(autoSlotIds),
+  };
+}
+
+export interface ImportMarketPsdParams {
+  sourcePsdPath: string;
+  name: string;
+  occasion: OccasionCategory;
+  categoryLabel?: string;
+  sizePresetId: string;
+  selectedSlotLayerIds: string[];
+}
+
+export async function importMarketPsdTemplate(
+  params: ImportMarketPsdParams
+): Promise<AlbumTemplate> {
+  initAgPsdCanvas();
+  const id = `tpl-psd-${uuidv4().slice(0, 8)}`;
+  const tplDir = path.join(getTemplatesDir(), id);
+  fs.mkdirSync(tplDir, { recursive: true });
+
+  const destPsdPath = path.join(tplDir, 'source.psd');
+  fs.copyFileSync(params.sourcePsdPath, destPsdPath);
+
+  const buffer = fs.readFileSync(destPsdPath);
+  const psd = readPsd(buffer, {
+    skipCompositeImageData: false,
+    skipLayerImageData: false,
+    skipThumbnail: true,
+    throwForMissingFeatures: false,
+  });
+
+  const flat = flattenLayerTree(psd.children);
+  const selectedSet = new Set(params.selectedSlotLayerIds);
+
+  // Determine clipped demo photo layers for each chosen slot
+  const demoClippedIds = new Set<string>();
+  const slotClippedMap = new Map<string, number[][]>();
+
+  for (const node of flat) {
+    if (!selectedSet.has(node.id)) continue;
+    const clippedPaths: number[][] = [];
+    for (let j = node.siblingIndex + 1; j < node.siblings.length; j++) {
+      const sib = node.siblings[j];
+      if (!sib.clipping) break;
+      const sibPath = [...node.parentPath, j];
+      demoClippedIds.add(layerIdFromPath(sibPath));
+      clippedPaths.push(sibPath);
+    }
+    slotClippedMap.set(node.id, clippedPaths);
+  }
+
+  // Find lowest & highest flat index among selected slots to split background vs overlay
+  let minSlotIdx = flat.length;
+  let maxSlotIdx = -1;
+  flat.forEach((node, idx) => {
+    if (selectedSet.has(node.id)) {
+      if (idx < minSlotIdx) minSlotIdx = idx;
+      if (idx > maxSlotIdx) maxSlotIdx = idx;
+    }
+  });
+
+  // Build background (all non-slot, non-demo layers appearing before or around slots)
+  // and overlay (all non-slot, non-demo layers appearing after the first slot's stack? Wait:
+  // Any layer AFTER a slot that is NOT another slot/demo photo is decor/frame/text over slots!)
+  const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
+  const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
+
+  flat.forEach((node, idx) => {
+    if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) return;
+    if (node.isGroup) return;
+    if (idx <= minSlotIdx) {
+      // Below all slots -> background only
+      overlayExclude.add(node.id);
+    } else {
+      // Above first slot -> overlay decor/borders/text
+      bgExclude.add(node.id);
+    }
+  });
+
+  const bgCanvas = compositePsdToCanvas(psd, bgExclude);
+  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude);
+
+  const bgPath = path.join(tplDir, 'background.png');
+  const overlayPath = path.join(tplDir, 'overlay.png');
+  await sharp(bgCanvas.toBuffer('image/png')).png().toFile(bgPath);
+  await sharp(overlayCanvas.toBuffer('image/png')).png().toFile(overlayPath);
+
+  // Extract slots + alpha masks
+  const slots: TemplateSlot[] = [];
+  let slotNum = 1;
+  for (const node of flat) {
+    if (!selectedSet.has(node.id)) continue;
+    const bounds = getLayerBounds(node.layer);
+    if (bounds.width <= 4 || bounds.height <= 4) continue;
+
+    const slotId = `slot-${slotNum}`;
+    let maskFile: string | undefined;
+
+    if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
+      // Save slot alpha shape as mask PNG so irregular/rounded/brush market PSD frames clip accurately
+      const maskCanvas = createCanvas(bounds.width, bounds.height);
+      const mctx = maskCanvas.getContext('2d');
+      mctx.drawImage(node.layer.canvas as unknown as Canvas, 0, 0, bounds.width, bounds.height);
+      const maskFileName = `mask-${slotId}.png`;
+      await sharp(maskCanvas.toBuffer('image/png'))
+        .png()
+        .toFile(path.join(tplDir, maskFileName));
+      maskFile = maskFileName;
+    }
+
+    slots.push({
+      id: slotId,
+      name: node.layer.name || `Slot ${slotNum}`,
+      layerPath: node.path,
+      clippedLayerPaths: slotClippedMap.get(node.id) || [],
+      x: bounds.left,
+      y: bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      aspectRatio: bounds.width / Math.max(1, bounds.height),
+      orientation: getOrientation(bounds.width, bounds.height),
+      maskFile,
+      fitMode: 'cover',
+    });
+    slotNum++;
+  }
+
+  // Generate clean template gallery preview PNG (max 720px wide)
+  const previewScale = Math.min(720 / psd.width, 360 / psd.height, 1);
+  const pw = Math.max(1, Math.round(psd.width * previewScale));
+  const ph = Math.max(1, Math.round(psd.height * previewScale));
+  const previewCanvas = createCanvas(pw, ph);
+  const pctx = previewCanvas.getContext('2d');
+  pctx.fillStyle = '#18181b';
+  pctx.fillRect(0, 0, pw, ph);
+  pctx.drawImage(bgCanvas, 0, 0, pw, ph);
+
+  // Draw dashed slot indicators on preview
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    const sx = s.x * previewScale;
+    const sy = s.y * previewScale;
+    const sw = s.width * previewScale;
+    const sh = s.height * previewScale;
+    pctx.save();
+    pctx.fillStyle = 'rgba(212, 175, 55, 0.22)';
+    pctx.strokeStyle = 'rgba(245, 196, 81, 0.9)';
+    pctx.lineWidth = 2;
+    pctx.fillRect(sx, sy, sw, sh);
+    pctx.strokeRect(sx, sy, sw, sh);
+    pctx.fillStyle = '#fef3c7';
+    pctx.font = 'bold 14px sans-serif';
+    pctx.textAlign = 'center';
+    pctx.textBaseline = 'middle';
+    pctx.fillText(`Photo ${i + 1}`, sx + sw / 2, sy + sh / 2);
+    pctx.restore();
+  }
+  pctx.drawImage(overlayCanvas, 0, 0, pw, ph);
+
+  const previewPath = path.join(tplDir, 'preview.png');
+  await sharp(previewCanvas.toBuffer('image/png')).png().toFile(previewPath);
+
+  const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
+
+  const template: AlbumTemplate = {
+    id,
+    name: params.name.trim() || path.basename(params.sourcePsdPath, '.psd'),
+    source: 'market-psd',
+    occasion: params.occasion,
+    categoryLabel: params.categoryLabel || params.occasion.toUpperCase(),
+    sizePresetId: params.sizePresetId || matchNearestSizePreset(psd.width, psd.height),
+    widthPx: psd.width,
+    heightPx: psd.height,
+    dpi,
+    psdFilePath: destPsdPath,
+    previewPath,
+    backgroundLayerPath: bgPath,
+    overlayLayerPath: overlayPath,
+    slots,
+    createdAt: new Date().toISOString(),
+  };
+
+  fs.writeFileSync(path.join(tplDir, 'template.json'), JSON.stringify(template, null, 2), 'utf-8');
+  return template;
+}
+
+// ============================================================================
+// Built-in Starter Templates Generator (Generates Real Layered .PSD Templates)
+// ============================================================================
+
+interface BuiltinSlotSpec {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape?: 'rect' | 'rounded' | 'circle' | 'arch';
+}
+
+interface BuiltinSpec {
+  id: string;
+  name: string;
+  occasion: OccasionCategory;
+  sizePresetId: string;
+  bgGradient: [string, string];
+  accentColor: string;
+  borderColor: string;
+  subtitle: string;
+  slots: BuiltinSlotSpec[];
+}
+
+const BUILTIN_SPECS: BuiltinSpec[] = [
+  {
+    id: 'builtin-wedding-royal-3slot',
+    name: 'Royal Gold Trio (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#1f1612', '#2d1e17'],
+    accentColor: '#d4af37',
+    borderColor: '#f3e5ab',
+    subtitle: 'ROYAL WEDDING COLLECTION',
+    slots: [
+      { x: 0.035, y: 0.09, w: 0.445, h: 0.82 },
+      { x: 0.52, y: 0.09, w: 0.215, h: 0.82 },
+      { x: 0.755, y: 0.09, w: 0.21, h: 0.82 },
+    ],
+  },
+  {
+    id: 'builtin-wedding-arch-3slot',
+    name: 'Mughal Arch & Portraits (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#3b1219', '#21090d'],
+    accentColor: '#eab308',
+    borderColor: '#fde68a',
+    subtitle: 'SHUBH VIVAH',
+    slots: [
+      { x: 0.04, y: 0.09, w: 0.28, h: 0.82, shape: 'arch' },
+      { x: 0.355, y: 0.09, w: 0.29, h: 0.82, shape: 'rounded' },
+      { x: 0.68, y: 0.09, w: 0.28, h: 0.82, shape: 'arch' },
+    ],
+  },
+  {
+    id: 'builtin-wedding-editorial-4slot',
+    name: 'Ivory Editorial Quartet (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#f8f4ee', '#efe7da'],
+    accentColor: '#9c7a4c',
+    borderColor: '#ffffff',
+    subtitle: 'ETERNAL VOWS',
+    slots: [
+      { x: 0.04, y: 0.1, w: 0.29, h: 0.8 },
+      { x: 0.35, y: 0.1, w: 0.29, h: 0.38 },
+      { x: 0.35, y: 0.52, w: 0.29, h: 0.38 },
+      { x: 0.66, y: 0.1, w: 0.3, h: 0.8 },
+    ],
+  },
+  {
+    id: 'builtin-wedding-hero-panoramic',
+    name: 'Grand Couple Panoramic (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#141418', '#232026'],
+    accentColor: '#e2c07d',
+    borderColor: '#e2c07d',
+    subtitle: 'FOREVER BEGINS TODAY',
+    slots: [
+      { x: 0.03, y: 0.07, w: 0.62, h: 0.86 },
+      { x: 0.675, y: 0.07, w: 0.295, h: 0.41 },
+      { x: 0.675, y: 0.52, w: 0.295, h: 0.41 },
+    ],
+  },
+  {
+    id: 'builtin-wedding-single-poster',
+    name: 'Full Panorama Hero Spread (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#111113', '#1d1c21'],
+    accentColor: '#d4af37',
+    borderColor: '#f5e1a4',
+    subtitle: 'ONE HEART • ONE SOUL',
+    slots: [{ x: 0.035, y: 0.08, w: 0.93, h: 0.84, shape: 'rounded' }],
+  },
+  {
+    id: 'builtin-wedding-luxury-7slot',
+    name: 'Grand 7-Photo Story Collage (12×36)',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    bgGradient: ['#faf5ef', '#eee3d3'],
+    accentColor: '#8c6239',
+    borderColor: '#ffffff',
+    subtitle: 'THE WEDDING STORY',
+    slots: [
+      { x: 0.03, y: 0.09, w: 0.28, h: 0.82 },
+      { x: 0.33, y: 0.09, w: 0.15, h: 0.39 },
+      { x: 0.33, y: 0.52, w: 0.15, h: 0.39 },
+      { x: 0.52, y: 0.09, w: 0.15, h: 0.39 },
+      { x: 0.52, y: 0.52, w: 0.15, h: 0.39 },
+      { x: 0.69, y: 0.09, w: 0.28, h: 0.39 },
+      { x: 0.69, y: 0.52, w: 0.28, h: 0.39 },
+    ],
+  },
+  {
+    id: 'builtin-haldi-marigold-4slot',
+    name: 'Haldi Marigold Glow (12×36)',
+    occasion: 'Haldi',
+    sizePresetId: '12x36',
+    bgGradient: ['#fff6d6', '#fde6a2'],
+    accentColor: '#c97a00',
+    borderColor: '#ffffff',
+    subtitle: 'HALDI CELEBRATION',
+    slots: [
+      { x: 0.035, y: 0.11, w: 0.22, h: 0.78, shape: 'rounded' },
+      { x: 0.275, y: 0.11, w: 0.22, h: 0.78, shape: 'rounded' },
+      { x: 0.525, y: 0.11, w: 0.44, h: 0.37, shape: 'rounded' },
+      { x: 0.525, y: 0.52, w: 0.44, h: 0.37, shape: 'rounded' },
+    ],
+  },
+  {
+    id: 'builtin-haldi-sunburst-5slot',
+    name: 'Haldi Sunshine Circle Mix (12×36)',
+    occasion: 'Haldi',
+    sizePresetId: '12x36',
+    bgGradient: ['#fef3c7', '#fcd34d'],
+    accentColor: '#b45309',
+    borderColor: '#ffffff',
+    subtitle: 'GOLDEN MOMENTS',
+    slots: [
+      { x: 0.04, y: 0.1, w: 0.24, h: 0.8, shape: 'rounded' },
+      { x: 0.31, y: 0.12, w: 0.16, h: 0.48, shape: 'circle' },
+      { x: 0.3, y: 0.64, w: 0.18, h: 0.27, shape: 'rounded' },
+      { x: 0.52, y: 0.1, w: 0.21, h: 0.8, shape: 'rounded' },
+      { x: 0.75, y: 0.1, w: 0.21, h: 0.8, shape: 'rounded' },
+    ],
+  },
+  {
+    id: 'builtin-mehendi-emerald-5slot',
+    name: 'Mehendi Emerald Mosaic (12×36)',
+    occasion: 'Mehendi',
+    sizePresetId: '12x36',
+    bgGradient: ['#0f2922', '#173b31'],
+    accentColor: '#a7e0b6',
+    borderColor: '#d9f2df',
+    subtitle: 'MEHENDI CEREMONY',
+    slots: [
+      { x: 0.035, y: 0.09, w: 0.29, h: 0.82 },
+      { x: 0.345, y: 0.09, w: 0.31, h: 0.39 },
+      { x: 0.345, y: 0.52, w: 0.31, h: 0.39 },
+      { x: 0.675, y: 0.09, w: 0.29, h: 0.39 },
+      { x: 0.675, y: 0.52, w: 0.29, h: 0.39 },
+    ],
+  },
+  {
+    id: 'builtin-reception-noir-2slot',
+    name: 'Reception Velvet Split (12×30)',
+    occasion: 'Reception',
+    sizePresetId: '12x30',
+    bgGradient: ['#101218', '#1e2230'],
+    accentColor: '#c7a46c',
+    borderColor: '#c7a46c',
+    subtitle: 'THE RECEPTION GALA',
+    slots: [
+      { x: 0.04, y: 0.1, w: 0.44, h: 0.8 },
+      { x: 0.52, y: 0.1, w: 0.44, h: 0.8 },
+    ],
+  },
+  {
+    id: 'builtin-reception-spotlight-4slot',
+    name: 'Reception Spotlight Gallery (12×36)',
+    occasion: 'Reception',
+    sizePresetId: '12x36',
+    bgGradient: ['#090d16', '#172033'],
+    accentColor: '#cbd5e1',
+    borderColor: '#94a3b8',
+    subtitle: 'EVENING OF ELEGANCE',
+    slots: [
+      { x: 0.04, y: 0.1, w: 0.43, h: 0.8, shape: 'rounded' },
+      { x: 0.52, y: 0.1, w: 0.44, h: 0.38, shape: 'rounded' },
+      { x: 0.52, y: 0.52, w: 0.21, h: 0.38, shape: 'rounded' },
+      { x: 0.75, y: 0.52, w: 0.21, h: 0.38, shape: 'rounded' },
+    ],
+  },
+  {
+    id: 'builtin-sangeet-glam-6slot',
+    name: 'Sangeet Night Collage (12×36)',
+    occasion: 'Sangeet',
+    sizePresetId: '12x36',
+    bgGradient: ['#1c1124', '#2c1838'],
+    accentColor: '#f0b8d4',
+    borderColor: '#f7d8e8',
+    subtitle: 'MUSIC • DANCE • CELEBRATION',
+    slots: [
+      { x: 0.03, y: 0.09, w: 0.22, h: 0.39 },
+      { x: 0.03, y: 0.52, w: 0.22, h: 0.39 },
+      { x: 0.27, y: 0.09, w: 0.21, h: 0.82 },
+      { x: 0.52, y: 0.09, w: 0.21, h: 0.82 },
+      { x: 0.75, y: 0.09, w: 0.22, h: 0.39 },
+      { x: 0.75, y: 0.52, w: 0.22, h: 0.39 },
+    ],
+  },
+  {
+    id: 'builtin-engagement-blush-3slot',
+    name: 'Engagement Rose Blush (10×24)',
+    occasion: 'Engagement',
+    sizePresetId: '10x24',
+    bgGradient: ['#fcf1f2', '#f5dde0'],
+    accentColor: '#a65c68',
+    borderColor: '#ffffff',
+    subtitle: 'RING CEREMONY',
+    slots: [
+      { x: 0.04, y: 0.1, w: 0.3, h: 0.8, shape: 'rounded' },
+      { x: 0.36, y: 0.1, w: 0.28, h: 0.8, shape: 'arch' },
+      { x: 0.66, y: 0.1, w: 0.3, h: 0.8, shape: 'rounded' },
+    ],
+  },
+  {
+    id: 'builtin-prewedding-cinema-3slot',
+    name: 'Pre-Wedding Cinema Widescreen (8×24)',
+    occasion: 'Pre-Wedding',
+    sizePresetId: '8x24',
+    bgGradient: ['#18181b', '#27272a'],
+    accentColor: '#f59e0b',
+    borderColor: '#fafafa',
+    subtitle: 'SAVE THE DATE',
+    slots: [
+      { x: 0.03, y: 0.1, w: 0.45, h: 0.8 },
+      { x: 0.52, y: 0.1, w: 0.22, h: 0.8 },
+      { x: 0.76, y: 0.1, w: 0.21, h: 0.8 },
+    ],
+  },
+  {
+    id: 'builtin-birthday-celebration-4slot',
+    name: 'Birthday Joy Mosaic (12×18)',
+    occasion: 'Birthday',
+    sizePresetId: '12x18',
+    bgGradient: ['#f3f7fc', '#e2ecf8'],
+    accentColor: '#3b6ca8',
+    borderColor: '#ffffff',
+    subtitle: 'HAPPY CELEBRATIONS',
+    slots: [
+      { x: 0.05, y: 0.09, w: 0.54, h: 0.82, shape: 'rounded' },
+      { x: 0.62, y: 0.09, w: 0.33, h: 0.25, shape: 'rounded' },
+      { x: 0.62, y: 0.375, w: 0.33, h: 0.25, shape: 'rounded' },
+      { x: 0.62, y: 0.66, w: 0.33, h: 0.25, shape: 'rounded' },
+    ],
+  },
+  {
+    id: 'builtin-anniversary-classic-2slot',
+    name: 'Anniversary Timeless Square (12×12)',
+    occasion: 'Anniversary',
+    sizePresetId: '12x12',
+    bgGradient: ['#faf8f5', '#ede6dc'],
+    accentColor: '#7a5c3e',
+    borderColor: '#d4c3ad',
+    subtitle: 'TIMELESS MEMORIES',
+    slots: [
+      { x: 0.07, y: 0.09, w: 0.41, h: 0.78, shape: 'rounded' },
+      { x: 0.52, y: 0.09, w: 0.41, h: 0.78, shape: 'rounded' },
+    ],
+  },
+];
+
+function traceSlotShape(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  shape: BuiltinSlotSpec['shape'] = 'rect'
+): void {
+  ctx.beginPath();
+  if (shape === 'circle') {
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else if (shape === 'arch') {
+    const r = w / 2;
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x, y + r);
+    ctx.arc(x + r, y + r, r, Math.PI, 0, false);
+    ctx.lineTo(x + w, y + h);
+    ctx.closePath();
+  } else if (shape === 'rounded') {
+    const r = Math.min(w, h) * 0.08;
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+function drawBuiltinBackground(
+  ctx: SKRSContext2D,
+  w: number,
+  h: number,
+  spec: BuiltinSpec
+): void {
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, spec.bgGradient[0]);
+  grad.addColorStop(1, spec.bgGradient[1]);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle decorative outer border frame
+  const pad = Math.round(Math.min(w, h) * 0.022);
+  ctx.strokeStyle = spec.accentColor;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = Math.max(2, Math.round(h * 0.002));
+  ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+
+  // Center fold indicator ornament (subtle top/bottom marks on spreads)
+  if (w > h * 1.6) {
+    ctx.beginPath();
+    ctx.moveTo(w / 2, pad);
+    ctx.lineTo(w / 2, pad + Math.round(h * 0.02));
+    ctx.moveTo(w / 2, h - pad);
+    ctx.lineTo(w / 2, h - pad - Math.round(h * 0.02));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawBuiltinOverlay(
+  ctx: SKRSContext2D,
+  w: number,
+  h: number,
+  spec: BuiltinSpec
+): void {
+  // Subtle frame borders around each slot following its exact shape
+  const bw = Math.max(2, Math.round(h * 0.004));
+  ctx.strokeStyle = spec.borderColor;
+  ctx.lineWidth = bw;
+  for (const s of spec.slots) {
+    const sx = Math.round(s.x * w);
+    const sy = Math.round(s.y * h);
+    const sw = Math.round(s.w * w);
+    const sh = Math.round(s.h * h);
+    traceSlotShape(ctx, sx, sy, sw, sh, s.shape);
+    ctx.stroke();
+  }
+
+  // Subtle template header/footer label
+  ctx.fillStyle = spec.accentColor;
+  ctx.globalAlpha = 0.85;
+  const fontSize = Math.max(14, Math.round(h * 0.022));
+  ctx.font = `600 ${fontSize}px Georgia, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(spec.subtitle, w / 2, Math.round(h * 0.046));
+  ctx.globalAlpha = 1;
+}
+
+export async function ensureBuiltinTemplates(): Promise<AlbumTemplate[]> {
+  initAgPsdCanvas();
+  const templatesDir = getTemplatesDir();
+  if (!fs.existsSync(templatesDir)) {
+    fs.mkdirSync(templatesDir, { recursive: true });
+  }
+
+  const loaded: AlbumTemplate[] = [];
+
+  for (const spec of BUILTIN_SPECS) {
+    const tplDir = path.join(templatesDir, spec.id);
+    const jsonPath = path.join(tplDir, 'template.json');
+
+    if (fs.existsSync(jsonPath)) {
+      try {
+        loaded.push(JSON.parse(fs.readFileSync(jsonPath, 'utf-8')));
+        continue;
+      } catch {
+        // regenerate if corrupt
+      }
+    }
+
+    fs.mkdirSync(tplDir, { recursive: true });
+
+    // Generate working resolution for built-in template canvas (100 DPI for ultra-fast load,
+    // automatically scaled to full 300 DPI on JPEG/PSD export!)
+    const preset = ALBUM_SIZE_PRESETS.find((p) => p.id === spec.sizePresetId) || ALBUM_SIZE_PRESETS[0];
+    const workW = Math.round(preset.widthPx / 3); // e.g. 3600x1200 for 12x36
+    const workH = Math.round(preset.heightPx / 3);
+
+    const bgCanvas = createCanvas(workW, workH);
+    drawBuiltinBackground(bgCanvas.getContext('2d'), workW, workH, spec);
+
+    const overlayCanvas = createCanvas(workW, workH);
+    drawBuiltinOverlay(overlayCanvas.getContext('2d'), workW, workH, spec);
+
+    const bgPath = path.join(tplDir, 'background.png');
+    const overlayPath = path.join(tplDir, 'overlay.png');
+    await sharp(bgCanvas.toBuffer('image/png')).png().toFile(bgPath);
+    await sharp(overlayCanvas.toBuffer('image/png')).png().toFile(overlayPath);
+
+    // Build genuine layered PSD source file with clipping-mask slots
+    const psdChildren: Layer[] = [
+      {
+        name: 'Background',
+        left: 0,
+        top: 0,
+        canvas: bgCanvas as unknown as HTMLCanvasElement,
+      },
+    ];
+
+    const slots: TemplateSlot[] = [];
+    for (let idx = 0; idx < spec.slots.length; idx++) {
+      const s = spec.slots[idx];
+      const sx = Math.round(s.x * workW);
+      const sy = Math.round(s.y * workH);
+      const sw = Math.round(s.w * workW);
+      const sh = Math.round(s.h * workH);
+
+      const frameCanvas = createCanvas(sw, sh);
+      const fctx = frameCanvas.getContext('2d');
+      fctx.fillStyle = '#3f3f46';
+      traceSlotShape(fctx, 0, 0, sw, sh, s.shape);
+      fctx.fill();
+
+      let maskFile: string | undefined;
+      if (s.shape && s.shape !== 'rect') {
+        maskFile = `mask-slot-${idx + 1}.png`;
+        await sharp(frameCanvas.toBuffer('image/png'))
+          .png()
+          .toFile(path.join(tplDir, maskFile));
+      }
+
+      const demoPhotoCanvas = createCanvas(sw, sh);
+      const dctx = demoPhotoCanvas.getContext('2d');
+      dctx.fillStyle = '#52525b';
+      dctx.fillRect(0, 0, sw, sh);
+      dctx.fillStyle = '#e4e4e7';
+      dctx.font = `bold ${Math.max(20, Math.round(sh * 0.06))}px sans-serif`;
+      dctx.textAlign = 'center';
+      dctx.textBaseline = 'middle';
+      dctx.fillText(`Photo ${idx + 1}`, sw / 2, sh / 2);
+
+      const baseIndex = psdChildren.length;
+      psdChildren.push({
+        name: `Frame ${idx + 1}`,
+        left: sx,
+        top: sy,
+        canvas: frameCanvas as unknown as HTMLCanvasElement,
+      });
+      const clippedIndex = psdChildren.length;
+      psdChildren.push({
+        name: `Photo ${idx + 1} (Clipped)`,
+        left: sx,
+        top: sy,
+        clipping: true,
+        canvas: demoPhotoCanvas as unknown as HTMLCanvasElement,
+      });
+
+      slots.push({
+        id: `slot-${idx + 1}`,
+        name: `Slot ${idx + 1}`,
+        layerPath: [baseIndex],
+        clippedLayerPaths: [[clippedIndex]],
+        x: sx,
+        y: sy,
+        width: sw,
+        height: sh,
+        aspectRatio: sw / Math.max(1, sh),
+        orientation: getOrientation(sw, sh),
+        borderColor: spec.borderColor,
+        borderWidth: 4,
+        maskFile,
+        fitMode: 'cover',
+      });
+    }
+
+    psdChildren.push({
+      name: 'Decor & Borders',
+      left: 0,
+      top: 0,
+      canvas: overlayCanvas as unknown as HTMLCanvasElement,
+    });
+
+    const psdDoc: Psd = {
+      width: workW,
+      height: workH,
+      channels: 3,
+      bitsPerChannel: 8,
+      imageResources: {
+        resolutionInfo: {
+          horizontalResolution: 300,
+          horizontalResolutionUnit: 'PPI',
+          widthUnit: 'Inches',
+          verticalResolution: 300,
+          verticalResolutionUnit: 'PPI',
+          heightUnit: 'Inches',
+        },
+      },
+      children: psdChildren,
+    };
+
+    const psdPath = path.join(tplDir, 'source.psd');
+    const psdBuf = writePsdBuffer(psdDoc);
+    fs.writeFileSync(psdPath, psdBuf);
+
+    // Preview PNG
+    const scale = Math.min(720 / workW, 360 / workH, 1);
+    const pw = Math.max(1, Math.round(workW * scale));
+    const ph = Math.max(1, Math.round(workH * scale));
+    const prevCanvas = createCanvas(pw, ph);
+    const pctx = prevCanvas.getContext('2d');
+    pctx.drawImage(bgCanvas, 0, 0, pw, ph);
+    slots.forEach((s, i) => {
+      const sx = s.x * scale;
+      const sy = s.y * scale;
+      const sw = s.width * scale;
+      const sh = s.height * scale;
+      pctx.fillStyle = 'rgba(212, 175, 55, 0.22)';
+      pctx.fillRect(sx, sy, sw, sh);
+      pctx.fillStyle = '#fef3c7';
+      pctx.font = 'bold 13px sans-serif';
+      pctx.textAlign = 'center';
+      pctx.textBaseline = 'middle';
+      pctx.fillText(`Photo ${i + 1}`, sx + sw / 2, sy + sh / 2);
+    });
+    pctx.drawImage(overlayCanvas, 0, 0, pw, ph);
+    const previewPath = path.join(tplDir, 'preview.png');
+    await sharp(prevCanvas.toBuffer('image/png')).png().toFile(previewPath);
+
+    const template: AlbumTemplate = {
+      id: spec.id,
+      name: spec.name,
+      source: 'builtin',
+      occasion: spec.occasion,
+      sizePresetId: spec.sizePresetId,
+      widthPx: workW,
+      heightPx: workH,
+      dpi: 300,
+      psdFilePath: psdPath,
+      previewPath,
+      backgroundLayerPath: bgPath,
+      overlayLayerPath: overlayPath,
+      slots,
+      createdAt: new Date().toISOString(),
+    };
+
+    fs.writeFileSync(jsonPath, JSON.stringify(template, null, 2), 'utf-8');
+    loaded.push(template);
+  }
+
+  return loaded;
+}
+
+export async function listAllTemplates(): Promise<AlbumTemplate[]> {
+  await ensureBuiltinTemplates();
+  const templatesDir = getTemplatesDir();
+  if (!fs.existsSync(templatesDir)) return [];
+
+  const dirs = fs.readdirSync(templatesDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const all: AlbumTemplate[] = [];
+  for (const d of dirs) {
+    const jsonPath = path.join(templatesDir, d.name, 'template.json');
+    if (fs.existsSync(jsonPath)) {
+      try {
+        all.push(JSON.parse(fs.readFileSync(jsonPath, 'utf-8')));
+      } catch {
+        // skip invalid
+      }
+    }
+  }
+  // Built-in first, then market-psd newest first
+  return all.sort((a, b) => {
+    if (a.source !== b.source) return a.source === 'market-psd' ? -1 : 1;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export function deleteTemplateById(templateId: string): boolean {
+  const tplDir = path.join(getTemplatesDir(), templateId);
+  if (fs.existsSync(tplDir)) {
+    fs.rmSync(tplDir, { recursive: true, force: true });
+    return true;
+  }
+  return false;
+}
+
+function inferOccasionFromFolder(folderName: string, fallback: OccasionCategory): OccasionCategory {
+  const low = folderName.toLowerCase();
+  if (low.includes('haldi')) return 'Haldi';
+  if (low.includes('mehandi') || low.includes('mehendi')) return 'Mehendi';
+  if (low.includes('sangeet')) return 'Sangeet';
+  if (low.includes('engage')) return 'Engagement';
+  if (low.includes('recep')) return 'Reception';
+  if (low.includes('pre') && low.includes('wed')) return 'Pre-Wedding';
+  if (low.includes('birth')) return 'Birthday';
+  if (low.includes('anniv')) return 'Anniversary';
+  if (low.includes('wed') || low.includes('vivah') || low.includes('shaadi')) return 'Wedding';
+  return fallback;
+}
+
+function collectPsdFilesRecursive(dir: string): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectPsdFilesRecursive(full));
+    } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.psd') {
+      out.push(full);
+    }
+  }
+  return out.sort();
+}
+
+export async function batchImportMarketPsdFolder(
+  folderPath: string,
+  defaultOccasion: OccasionCategory = 'Wedding'
+): Promise<{ imported: AlbumTemplate[]; skipped: Array<{ file: string; reason: string }> }> {
+  const psdFiles = collectPsdFilesRecursive(folderPath);
+  const imported: AlbumTemplate[] = [];
+  const skipped: Array<{ file: string; reason: string }> = [];
+
+  for (const psdFile of psdFiles) {
+    try {
+      const info = await inspectMarketPsd(psdFile);
+      if (info.detectedSlotLayerIds.length === 0) {
+        skipped.push({
+          file: path.basename(psdFile),
+          reason: 'No clipping-mask or named photo slots auto-detected',
+        });
+        continue;
+      }
+      const parentFolder = path.basename(path.dirname(psdFile));
+      const categoryLabel =
+        path.resolve(path.dirname(psdFile)) !== path.resolve(folderPath)
+          ? parentFolder.toUpperCase()
+          : defaultOccasion.toUpperCase();
+      const occasion = inferOccasionFromFolder(parentFolder, defaultOccasion);
+
+      const tpl = await importMarketPsdTemplate({
+        sourcePsdPath: psdFile,
+        name: path.basename(psdFile, '.psd'),
+        occasion,
+        categoryLabel,
+        sizePresetId: info.suggestedSizePresetId,
+        selectedSlotLayerIds: info.detectedSlotLayerIds,
+      });
+      imported.push(tpl);
+    } catch (err) {
+      skipped.push({
+        file: path.basename(psdFile),
+        reason: err instanceof Error ? err.message : 'Failed to parse PSD',
+      });
+    }
+  }
+
+  return { imported, skipped };
+}
+
+export async function saveSheetAsTemplate(params: {
+  sheet: AlbumSheet;
+  baseTemplate: AlbumTemplate;
+  name: string;
+  occasion: OccasionCategory;
+  sizePresetId: string;
+}): Promise<AlbumTemplate> {
+  initAgPsdCanvas();
+  const { sheet, baseTemplate, name, occasion, sizePresetId } = params;
+  const id = `tpl-custom-${uuidv4().slice(0, 8)}`;
+  const tplDir = path.join(getTemplatesDir(), id);
+  fs.mkdirSync(tplDir, { recursive: true });
+
+  const workW = baseTemplate.widthPx;
+  const workH = baseTemplate.heightPx;
+  const refScale = workH / 3600;
+
+  // 1. Background (base background + optional customBgColor tint)
+  const bgCanvas = createCanvas(workW, workH);
+  const bctx = bgCanvas.getContext('2d');
+  if (baseTemplate.backgroundLayerPath && fs.existsSync(baseTemplate.backgroundLayerPath)) {
+    const bgImg = await loadImage(baseTemplate.backgroundLayerPath);
+    bctx.drawImage(bgImg, 0, 0, workW, workH);
+  } else {
+    bctx.fillStyle = '#18181b';
+    bctx.fillRect(0, 0, workW, workH);
+  }
+  if (sheet.customBgColor) {
+    bctx.save();
+    bctx.globalAlpha = typeof sheet.customBgOpacity === 'number' ? sheet.customBgOpacity : 0.85;
+    bctx.fillStyle = sheet.customBgColor;
+    bctx.fillRect(0, 0, workW, workH);
+    bctx.restore();
+  }
+  const bgPath = path.join(tplDir, 'background.png');
+  await sharp(bgCanvas.toBuffer('image/png')).png().toFile(bgPath);
+
+  // 2. Overlay (base overlay + custom frame borders + ceremony badges/text overlays)
+  const ovCanvas = createCanvas(workW, workH);
+  const octx = ovCanvas.getContext('2d');
+  if (baseTemplate.overlayLayerPath && fs.existsSync(baseTemplate.overlayLayerPath)) {
+    const ovImg = await loadImage(baseTemplate.overlayLayerPath);
+    octx.drawImage(ovImg, 0, 0, workW, workH);
+  }
+  for (const slot of baseTemplate.slots) {
+    const pl = sheet.placements[slot.id];
+    if (pl && (pl.borderWidth || 0) > 0) {
+      const bw = Math.max(1, Math.round((pl.borderWidth || 0) * refScale));
+      const cr = pl.cornerRadius ? Math.round(pl.cornerRadius * refScale) : 0;
+      octx.save();
+      octx.strokeStyle = pl.borderColor || '#ffffff';
+      octx.lineWidth = bw;
+      if (cr > 0) {
+        octx.beginPath();
+        octx.roundRect(slot.x, slot.y, slot.width, slot.height, Math.min(slot.width / 2, slot.height / 2, cr));
+        octx.stroke();
+      } else {
+        octx.strokeRect(slot.x, slot.y, slot.width, slot.height);
+      }
+      octx.restore();
+    }
+  }
+  for (const t of sheet.textOverlays || []) {
+    octx.save();
+    const px = Math.round(t.x * workW);
+    const py = Math.round(t.y * workH);
+    const size = Math.max(12, Math.round(t.fontSize * refScale));
+    octx.font = `${t.italic ? 'italic ' : ''}${t.bold ? 'bold ' : ''}${size}px "${t.fontFamily}", Georgia, serif`;
+    octx.fillStyle = t.color || '#ffffff';
+    octx.textAlign = t.align || 'center';
+    octx.textBaseline = 'middle';
+    octx.fillText(t.text, px, py);
+    octx.restore();
+  }
+  const overlayPath = path.join(tplDir, 'overlay.png');
+  await sharp(ovCanvas.toBuffer('image/png')).png().toFile(overlayPath);
+
+  // 3. Slots, masks & layered PSD
+  const baseDir = path.dirname(baseTemplate.psdFilePath);
+  const psdChildren: Layer[] = [
+    { name: 'Background', left: 0, top: 0, canvas: bgCanvas as unknown as HTMLCanvasElement },
+  ];
+  const slots: TemplateSlot[] = [];
+
+  for (let i = 0; i < baseTemplate.slots.length; i++) {
+    const srcSlot = baseTemplate.slots[i];
+    const pl = sheet.placements[srcSlot.id];
+    const cr = pl?.cornerRadius ? Math.round(pl.cornerRadius * refScale) : 0;
+
+    const frameCanvas = createCanvas(srcSlot.width, srcSlot.height);
+    const fctx = frameCanvas.getContext('2d');
+    const srcMaskPath = srcSlot.maskFile ? path.join(baseDir, srcSlot.maskFile) : undefined;
+    if (srcMaskPath && fs.existsSync(srcMaskPath)) {
+      const mImg = await loadImage(srcMaskPath);
+      fctx.drawImage(mImg, 0, 0, srcSlot.width, srcSlot.height);
+    } else {
+      fctx.fillStyle = '#3f3f46';
+      fctx.fillRect(0, 0, srcSlot.width, srcSlot.height);
+    }
+    if (cr > 0) {
+      const rCanvas = createCanvas(srcSlot.width, srcSlot.height);
+      const rctx = rCanvas.getContext('2d');
+      rctx.beginPath();
+      rctx.roundRect(0, 0, srcSlot.width, srcSlot.height, Math.min(srcSlot.width / 2, srcSlot.height / 2, cr));
+      rctx.clip();
+      rctx.drawImage(frameCanvas, 0, 0);
+      fctx.clearRect(0, 0, srcSlot.width, srcSlot.height);
+      fctx.drawImage(rCanvas, 0, 0);
+    }
+
+    let maskFile: string | undefined;
+    if (srcSlot.maskFile || cr > 0) {
+      maskFile = `mask-${srcSlot.id}.png`;
+      await sharp(frameCanvas.toBuffer('image/png')).png().toFile(path.join(tplDir, maskFile));
+    }
+
+    const demoCanvas = createCanvas(srcSlot.width, srcSlot.height);
+    const dctx = demoCanvas.getContext('2d');
+    dctx.fillStyle = '#52525b';
+    dctx.fillRect(0, 0, srcSlot.width, srcSlot.height);
+
+    const baseIdx = psdChildren.length;
+    psdChildren.push({
+      name: srcSlot.name,
+      left: srcSlot.x,
+      top: srcSlot.y,
+      canvas: frameCanvas as unknown as HTMLCanvasElement,
+    });
+    const clippedIdx = psdChildren.length;
+    psdChildren.push({
+      name: `Photo ${i + 1} (Clipped)`,
+      left: srcSlot.x,
+      top: srcSlot.y,
+      clipping: true,
+      canvas: demoCanvas as unknown as HTMLCanvasElement,
+    });
+
+    slots.push({
+      ...srcSlot,
+      layerPath: [baseIdx],
+      clippedLayerPaths: [[clippedIdx]],
+      maskFile,
+    });
+  }
+
+  psdChildren.push({
+    name: 'Decor & Borders',
+    left: 0,
+    top: 0,
+    canvas: ovCanvas as unknown as HTMLCanvasElement,
+  });
+
+  const psdPath = path.join(tplDir, 'source.psd');
+  fs.writeFileSync(
+    psdPath,
+    writePsdBuffer({
+      width: workW,
+      height: workH,
+      channels: 3,
+      bitsPerChannel: 8,
+      imageResources: {
+        resolutionInfo: {
+          horizontalResolution: 300,
+          horizontalResolutionUnit: 'PPI',
+          widthUnit: 'Inches',
+          verticalResolution: 300,
+          verticalResolutionUnit: 'PPI',
+          heightUnit: 'Inches',
+        },
+      },
+      children: psdChildren,
+    })
+  );
+
+  // 4. Preview PNG
+  const scale = Math.min(720 / workW, 360 / workH, 1);
+  const pw = Math.max(1, Math.round(workW * scale));
+  const ph = Math.max(1, Math.round(workH * scale));
+  const prevCanvas = createCanvas(pw, ph);
+  const pctx = prevCanvas.getContext('2d');
+  pctx.drawImage(bgCanvas, 0, 0, pw, ph);
+  slots.forEach((s, i) => {
+    pctx.fillStyle = 'rgba(212, 175, 55, 0.22)';
+    pctx.fillRect(s.x * scale, s.y * scale, s.width * scale, s.height * scale);
+    pctx.fillStyle = '#fef3c7';
+    pctx.font = 'bold 13px sans-serif';
+    pctx.textAlign = 'center';
+    pctx.textBaseline = 'middle';
+    pctx.fillText(`Photo ${i + 1}`, (s.x + s.width / 2) * scale, (s.y + s.height / 2) * scale);
+  });
+  pctx.drawImage(ovCanvas, 0, 0, pw, ph);
+  const previewPath = path.join(tplDir, 'preview.png');
+  await sharp(prevCanvas.toBuffer('image/png')).png().toFile(previewPath);
+
+  const template: AlbumTemplate = {
+    id,
+    name: name.trim() || 'Custom Sheet Template',
+    source: 'market-psd',
+    occasion,
+    categoryLabel: 'CUSTOM',
+    sizePresetId,
+    widthPx: workW,
+    heightPx: workH,
+    dpi: 300,
+    psdFilePath: psdPath,
+    previewPath,
+    backgroundLayerPath: bgPath,
+    overlayLayerPath: overlayPath,
+    slots,
+    createdAt: new Date().toISOString(),
+  };
+
+  fs.writeFileSync(path.join(tplDir, 'template.json'), JSON.stringify(template, null, 2), 'utf-8');
+  return template;
+}

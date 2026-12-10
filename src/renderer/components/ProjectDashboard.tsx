@@ -1,0 +1,296 @@
+import React, { useState } from 'react';
+import {
+  FolderOpen,
+  Plus,
+  Sparkles,
+  Trash2,
+  Layers,
+  Image as ImageIcon,
+  Maximize2,
+} from 'lucide-react';
+import { ALBUM_SIZE_PRESETS, createCustomPreset } from '../../shared/presets';
+import {
+  AlbumProject,
+  AlbumSizePreset,
+  OCCASION_CATEGORIES,
+  OccasionCategory,
+} from '../../shared/types';
+
+interface ProjectDashboardProps {
+  projects: AlbumProject[];
+  onOpenProject: (project: AlbumProject) => void;
+  onCreateProject: (params: {
+    name: string;
+    clientName: string;
+    occasion: OccasionCategory;
+    sizePreset: AlbumSizePreset;
+  }) => void;
+  onDeleteProject: (projectId: string) => void;
+}
+
+export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
+  projects,
+  onOpenProject,
+  onCreateProject,
+  onDeleteProject,
+}) => {
+  const [name, setName] = useState('Royal Wedding Album');
+  const [clientName, setClientName] = useState('');
+  const [occasion, setOccasion] = useState<OccasionCategory>('Wedding');
+  const [presetId, setPresetId] = useState<string>('12x36');
+  const [customWidthIn, setCustomWidthIn] = useState(36);
+  const [customHeightIn, setCustomHeightIn] = useState(12);
+  const [customDpi, setCustomDpi] = useState(300);
+  const [customSpread, setCustomSpread] = useState(true);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenPreset =
+      presetId === 'custom'
+        ? createCustomPreset(customWidthIn, customHeightIn, customDpi, customSpread)
+        : ALBUM_SIZE_PRESETS.find((p) => p.id === presetId) || ALBUM_SIZE_PRESETS[0];
+
+    onCreateProject({
+      name: name.trim() || 'Untitled Album',
+      clientName: clientName.trim() || 'Client',
+      occasion,
+      sizePreset: chosenPreset,
+    });
+  };
+
+  return (
+    <div className="h-full overflow-y-auto bg-zinc-950 p-8">
+      <div className="mx-auto max-w-6xl space-y-8">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold tracking-tight text-zinc-100">
+                  EasyAlbum Studio
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  Offline Wedding &amp; Occasion Album Sheet Designer • Market PSD &amp; Photoshop Aligned
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            100% Offline Mode • 300 DPI JPEG &amp; Layered PSD Export
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+          {/* Create New Album Project */}
+          <form
+            onSubmit={handleSubmit}
+            className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 lg:col-span-5"
+          >
+            <div className="flex items-center gap-2 text-base font-semibold text-amber-300">
+              <Plus className="h-5 w-5" />
+              Create New Event / Album Project
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-400">
+                  Album / Event Title
+                </label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Aarav & Meera Wedding Album"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-400">
+                    Client / Couple Name
+                  </label>
+                  <input
+                    type="text"
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    placeholder="e.g. Sharma Family"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-400">
+                    Primary Occasion
+                  </label>
+                  <select
+                    value={occasion}
+                    onChange={(e) => setOccasion(e.target.value as OccasionCategory)}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-500"
+                  >
+                    {OCCASION_CATEGORIES.map((occ) => (
+                      <option key={occ} value={occ}>
+                        {occ}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-400">
+                  Album Sheet Size (300 DPI Print Standard)
+                </label>
+                <select
+                  value={presetId}
+                  onChange={(e) => setPresetId(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-amber-500"
+                >
+                  {ALBUM_SIZE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} — {p.widthPx}×{p.heightPx}px
+                    </option>
+                  ))}
+                  <option value="custom">Custom Size (Inches &amp; DPI)...</option>
+                </select>
+              </div>
+
+              {presetId === 'custom' && (
+                <div className="grid grid-cols-3 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Width (in)</label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={60}
+                      value={customWidthIn}
+                      onChange={(e) => setCustomWidthIn(Number(e.target.value) || 36)}
+                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">Height (in)</label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={40}
+                      value={customHeightIn}
+                      onChange={(e) => setCustomHeightIn(Number(e.target.value) || 12)}
+                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">DPI</label>
+                    <input
+                      type="number"
+                      min={72}
+                      max={600}
+                      value={customDpi}
+                      onChange={(e) => setCustomDpi(Number(e.target.value) || 300)}
+                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                    />
+                  </div>
+                  <label className="col-span-3 mt-1 flex items-center gap-2 text-xs text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={customSpread}
+                      onChange={(e) => setCustomSpread(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Double-page spread (show center fold guide)
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              <Plus className="h-4 w-4" />
+              Create &amp; Open Studio
+            </button>
+          </form>
+
+          {/* Existing Projects */}
+          <div className="space-y-4 lg:col-span-7">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-zinc-200">
+                Saved Album Projects ({projects.length})
+              </h2>
+            </div>
+
+            {projects.length === 0 ? (
+              <div className="flex h-72 flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-8 text-center">
+                <FolderOpen className="mb-3 h-10 w-10 text-zinc-600" />
+                <p className="text-sm font-medium text-zinc-300">No saved projects yet</p>
+                <p className="mt-1 max-w-sm text-xs text-zinc-500">
+                  Create your first wedding or occasion album on the left, import event photos &amp;
+                  market PSD templates, and export print-ready JPEGs &amp; Photoshop PSDs.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {projects.map((p) => (
+                  <div
+                    key={p.id}
+                    className="group flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 transition hover:border-amber-500/50 hover:bg-zinc-900"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-block rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                            {p.occasion}
+                          </span>
+                          <h3 className="mt-1.5 text-sm font-semibold text-zinc-100">
+                            {p.name}
+                          </h3>
+                          <p className="text-xs text-zinc-400">{p.clientName}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProject(p.id)}
+                          title="Delete project"
+                          className="rounded-lg p-1.5 text-zinc-500 opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-4 flex flex-wrap gap-3 text-[11px] text-zinc-400">
+                        <span className="flex items-center gap-1">
+                          <Maximize2 className="h-3.5 w-3.5 text-zinc-500" />
+                          {p.sizePreset.heightIn}×{p.sizePreset.widthIn} in
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Layers className="h-3.5 w-3.5 text-zinc-500" />
+                          {p.sheets.length} sheets
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <ImageIcon className="h-3.5 w-3.5 text-zinc-500" />
+                          {p.photos.length} photos
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(p)}
+                      className="mt-4 w-full rounded-lg border border-zinc-700 bg-zinc-800/80 py-1.5 text-xs font-medium text-zinc-100 transition hover:border-amber-500 hover:bg-amber-500 hover:text-zinc-950"
+                    >
+                      Open Project
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

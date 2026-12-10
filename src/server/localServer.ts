@@ -1,0 +1,347 @@
+import { spawn } from 'child_process';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { v4 as uuidv4 } from 'uuid';
+import { batchExportSheets } from '../main/exportEngine';
+import {
+  detectPhotoshopExecutable,
+  ensureAppDirs,
+  getUploadsDir,
+  loadSettings,
+  saveSettings,
+} from '../main/paths';
+import { collectImagesFromFolder, importPhotoFile } from '../main/photoEngine';
+import { deleteProject, listProjects, saveProject } from '../main/projectStore';
+import {
+  alignPhotoshopWindowTopHalf,
+  placePhotoIntoActivePhotoshopFrame,
+  runAiCorrectionInPhotoshop,
+  saveActivePhotoshopDocumentAsJpegAndPsd,
+  sendTemplateAndPhotosToPhotoshop,
+} from '../main/photoshopBridge';
+import {
+  batchImportMarketPsdFolder,
+  deleteTemplateById,
+  ensureBuiltinTemplates,
+  importMarketPsdTemplate,
+  inspectMarketPsd,
+  listAllTemplates,
+  saveSheetAsTemplate,
+} from '../main/psdEngine';
+import { AlbumTemplate, ExportProgressEvent, OccasionCategory } from '../shared/types';
+
+const PORT = Number(process.env.PORT || 5173);
+const HOST = process.env.HOST || undefined;
+const DIST_DIR = path.resolve(process.cwd(), 'dist');
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+async function readBodyBuffer(req: http.IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
+  const buf = await readBodyBuffer(req);
+  return JSON.parse(buf.toString('utf-8')) as T;
+}
+
+let latestExportProgress: ExportProgressEvent | null = null;
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+    const pathname = reqUrl.pathname;
+
+    // Serve local media files (thumbnails, photos, template PNGs)
+    if (pathname === '/media') {
+      const filePath = reqUrl.searchParams.get('path') || '';
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404);
+        res.end('File not found');
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // Download exported JPEG / PSD / JSX directly to remote browser
+    if (pathname === '/api/download') {
+      const filePath = reqUrl.searchParams.get('path') || '';
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404);
+        res.end('Exported file not found');
+        return;
+      }
+      const fileName = path.basename(filePath);
+      const ext = path.extname(fileName).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${fileName.replace(/"/g, '')}"`,
+      });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // Upload raw file from browser <input type="file"> into local uploads dir
+    if (pathname === '/api/upload' && req.method === 'POST') {
+      ensureAppDirs();
+      const rawName = reqUrl.searchParams.get('name') || `file_${Date.now()}`;
+      const rel = reqUrl.searchParams.get('rel') || '';
+      const batch = reqUrl.searchParams.get('batch');
+      const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeBatch = batch ? batch.replace(/[^a-zA-Z0-9._-]/g, '_') : uuidv4().slice(0, 8);
+      const safeRelParts = rel
+        .split(/[\\/]/)
+        .slice(0, -1)
+        .filter((seg) => seg && seg !== '.' && seg !== '..')
+        .map((seg) => seg.replace(/[^a-zA-Z0-9 ._-]/g, '_'));
+      const batchRoot = path.join(getUploadsDir(), safeBatch);
+      const targetDir = safeRelParts.length > 0 ? path.join(batchRoot, ...safeRelParts) : batchRoot;
+      fs.mkdirSync(targetDir, { recursive: true });
+      const destPath = path.join(targetDir, safeName);
+      const buf = await readBodyBuffer(req);
+      fs.writeFileSync(destPath, buf);
+      sendJson(res, 200, { filePath: destPath, folderPath: batchRoot });
+      return;
+    }
+
+    // Settings
+    if (pathname === '/api/settings' && req.method === 'GET') {
+      sendJson(res, 200, loadSettings());
+      return;
+    }
+    if (pathname === '/api/settings' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      saveSettings(body as any);
+      sendJson(res, 200, loadSettings());
+      return;
+    }
+    if (pathname === '/api/settings/detect-photoshop' && req.method === 'GET') {
+      sendJson(res, 200, { path: detectPhotoshopExecutable() });
+      return;
+    }
+
+    // Photos
+    if (pathname === '/api/photos/import-folder' && req.method === 'POST') {
+      const { folderPath, occasion } = await readJsonBody<{
+        folderPath: string;
+        occasion: OccasionCategory;
+      }>(req);
+      const files = collectImagesFromFolder(folderPath, true);
+      const items = [];
+      for (const f of files) {
+        const item = await importPhotoFile(f, occasion);
+        if (item) items.push(item);
+      }
+      sendJson(res, 200, items);
+      return;
+    }
+    if (pathname === '/api/photos/import-files' && req.method === 'POST') {
+      const { filePaths, occasion } = await readJsonBody<{
+        filePaths: string[];
+        occasion: OccasionCategory;
+      }>(req);
+      const items = [];
+      for (const f of filePaths) {
+        const item = await importPhotoFile(f, occasion);
+        if (item) items.push(item);
+      }
+      sendJson(res, 200, items);
+      return;
+    }
+
+    // Templates
+    if (pathname === '/api/templates' && req.method === 'GET') {
+      sendJson(res, 200, await listAllTemplates());
+      return;
+    }
+    if (pathname === '/api/templates/inspect-psd' && req.method === 'POST') {
+      const { psdPath } = await readJsonBody<{ psdPath: string }>(req);
+      sendJson(res, 200, await inspectMarketPsd(psdPath));
+      return;
+    }
+    if (pathname === '/api/templates/import-market-psd' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      sendJson(res, 200, await importMarketPsdTemplate(body));
+      return;
+    }
+    if (pathname === '/api/templates/import-market-psd-folder' && req.method === 'POST') {
+      const { folderPath, defaultOccasion } = await readJsonBody<{
+        folderPath: string;
+        defaultOccasion?: OccasionCategory;
+      }>(req);
+      sendJson(res, 200, await batchImportMarketPsdFolder(folderPath, defaultOccasion));
+      return;
+    }
+    if (pathname === '/api/templates/delete' && req.method === 'POST') {
+      const { templateId } = await readJsonBody<{ templateId: string }>(req);
+      sendJson(res, 200, { ok: deleteTemplateById(templateId) });
+      return;
+    }
+    if (pathname === '/api/templates/save-from-sheet' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      sendJson(res, 200, await saveSheetAsTemplate(body));
+      return;
+    }
+
+    // Projects
+    if (pathname === '/api/projects' && req.method === 'GET') {
+      sendJson(res, 200, listProjects());
+      return;
+    }
+    if (pathname === '/api/projects/save' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      sendJson(res, 200, saveProject(body));
+      return;
+    }
+    if (pathname === '/api/projects/delete' && req.method === 'POST') {
+      const { projectId } = await readJsonBody<{ projectId: string }>(req);
+      sendJson(res, 200, { ok: deleteProject(projectId) });
+      return;
+    }
+
+    // Export
+    if (pathname === '/api/export/progress' && req.method === 'GET') {
+      sendJson(res, 200, latestExportProgress);
+      return;
+    }
+    if (pathname === '/api/export/batch' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      const templates = await listAllTemplates();
+      const byId = new Map<string, AlbumTemplate>(templates.map((t) => [t.id, t]));
+      latestExportProgress = null;
+      const results = await batchExportSheets(body, byId, (progress) => {
+        latestExportProgress = progress;
+      });
+      sendJson(res, 200, results);
+      return;
+    }
+
+    // Shell / Photoshop actions
+    if (pathname === '/api/shell/open' && req.method === 'POST') {
+      const { targetPath } = await readJsonBody<{ targetPath: string }>(req);
+      if (fs.existsSync(targetPath)) {
+        spawn('explorer.exe', [targetPath], { detached: true, stdio: 'ignore' }).unref();
+        sendJson(res, 200, { ok: true });
+      } else {
+        sendJson(res, 200, { ok: false });
+      }
+      return;
+    }
+    if (pathname === '/api/photoshop/open' && req.method === 'POST') {
+      const { filePath } = await readJsonBody<{ filePath: string }>(req);
+      if (!fs.existsSync(filePath)) {
+        sendJson(res, 200, { ok: false, error: 'File does not exist.' });
+        return;
+      }
+      const settings = loadSettings();
+      const exe = settings.photoshopExePath || detectPhotoshopExecutable();
+      if (exe && fs.existsSync(exe)) {
+        spawn(exe, [filePath], { detached: true, stdio: 'ignore' }).unref();
+        sendJson(res, 200, { ok: true, method: 'photoshop-exe' });
+      } else {
+        spawn('cmd.exe', ['/c', 'start', '', filePath], {
+          detached: true,
+          stdio: 'ignore',
+        }).unref();
+        sendJson(res, 200, { ok: true, method: 'os-default' });
+      }
+      return;
+    }
+
+    if (pathname === '/api/photoshop/align' && req.method === 'POST') {
+      const { topHeightPx, screenWidthPx } = await readJsonBody<{
+        topHeightPx?: number;
+        screenWidthPx?: number;
+      }>(req);
+      sendJson(
+        res,
+        200,
+        await alignPhotoshopWindowTopHalf(topHeightPx || 620, screenWidthPx || 1920, 0, 0)
+      );
+      return;
+    }
+    if (pathname === '/api/photoshop/send-template' && req.method === 'POST') {
+      const { template, photoPaths } = await readJsonBody<{
+        template: AlbumTemplate;
+        photoPaths: string[];
+      }>(req);
+      sendJson(res, 200, await sendTemplateAndPhotosToPhotoshop({ template, photoPaths }));
+      return;
+    }
+    if (pathname === '/api/photoshop/place-photo' && req.method === 'POST') {
+      const { photoPath, slotNameHint } = await readJsonBody<{
+        photoPath: string;
+        slotNameHint?: string;
+      }>(req);
+      sendJson(res, 200, await placePhotoIntoActivePhotoshopFrame(photoPath, slotNameHint));
+      return;
+    }
+    if (pathname === '/api/photoshop/ai-correction' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      sendJson(res, 200, await runAiCorrectionInPhotoshop(body));
+      return;
+    }
+    if (pathname === '/api/photoshop/save-sheet' && req.method === 'POST') {
+      const body = await readJsonBody<any>(req);
+      sendJson(res, 200, await saveActivePhotoshopDocumentAsJpegAndPsd(body));
+      return;
+    }
+
+    // Serve built React app from dist/
+    let relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+    let staticFile = path.join(DIST_DIR, relPath);
+    if (!fs.existsSync(staticFile) || fs.statSync(staticFile).isDirectory()) {
+      staticFile = path.join(DIST_DIR, 'index.html');
+    }
+    const ext = path.extname(staticFile).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    fs.createReadStream(staticFile).pipe(res);
+  } catch (err) {
+    console.error('Server error:', err);
+    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+  }
+});
+
+ensureAppDirs();
+ensureBuiltinTemplates()
+  .then((list) => console.log(`Ready templates loaded: ${list.length}`))
+  .catch((err) => console.error('Failed to pre-warm built-in templates:', err));
+const onListening = () => {
+  console.log(`EasyAlbum Studio running on http://localhost:${PORT}`);
+};
+if (HOST) {
+  server.listen(PORT, HOST, onListening);
+} else {
+  server.listen(PORT, onListening);
+}

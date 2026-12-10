@@ -1,0 +1,253 @@
+import assert from 'assert';
+import fs from 'fs';
+import path from 'path';
+import { createCanvas } from '@napi-rs/canvas';
+import { readPsd, writePsdBuffer, Psd } from 'ag-psd';
+import sharp from 'sharp';
+import { autoGenerateSheets } from '../src/shared/autoFill';
+import { ALBUM_SIZE_PRESETS } from '../src/shared/presets';
+import { AlbumProject, AlbumTemplate } from '../src/shared/types';
+import { importPhotoFile } from '../src/main/photoEngine';
+import {
+  batchImportMarketPsdFolder,
+  ensureBuiltinTemplates,
+  importMarketPsdTemplate,
+  initAgPsdCanvas,
+  inspectMarketPsd,
+  saveSheetAsTemplate,
+} from '../src/main/psdEngine';
+import { batchExportSheets } from '../src/main/exportEngine';
+
+async function main() {
+  initAgPsdCanvas();
+  const tmpDir = path.join(process.cwd(), '.test-artifacts');
+  if (fs.existsSync(tmpDir)) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(tmpDir, { recursive: true });
+  process.env.EASYALBUM_DATA_DIR = path.join(tmpDir, 'data');
+
+  console.log('1) Generating & verifying built-in layered PSD templates...');
+  const builtins = await ensureBuiltinTemplates();
+  assert(builtins.length >= 10, `Expected >= 10 built-in templates, got ${builtins.length}`);
+  assert(fs.existsSync(builtins[0].psdFilePath), 'Built-in template source.psd should exist');
+  console.log(`   OK: ${builtins.length} built-in templates ready.`);
+
+  console.log('2) Creating synthetic 12x36 market PSD with clipping-mask slots...');
+  const mW = 3600;
+  const mH = 1200;
+  const bg = createCanvas(mW, mH);
+  const bgCtx = bg.getContext('2d');
+  bgCtx.fillStyle = '#2a1a1f';
+  bgCtx.fillRect(0, 0, mW, mH);
+
+  // Rounded-feel shape frame 1
+  const f1 = createCanvas(1500, 960);
+  const f1c = f1.getContext('2d');
+  f1c.fillStyle = '#ffffff';
+  f1c.fillRect(0, 0, 1500, 960);
+
+  const demo1 = createCanvas(1500, 960);
+  demo1.getContext('2d').fillStyle = '#999999';
+  demo1.getContext('2d').fillRect(0, 0, 1500, 960);
+
+  const f2 = createCanvas(1500, 960);
+  f2.getContext('2d').fillStyle = '#ffffff';
+  f2.getContext('2d').fillRect(0, 0, 1500, 960);
+
+  const demo2 = createCanvas(1500, 960);
+  demo2.getContext('2d').fillStyle = '#777777';
+  demo2.getContext('2d').fillRect(0, 0, 1500, 960);
+
+  const decor = createCanvas(mW, mH);
+  const dCtx = decor.getContext('2d');
+  dCtx.strokeStyle = '#d4af37';
+  dCtx.lineWidth = 8;
+  dCtx.strokeRect(40, 40, mW - 80, mH - 80);
+
+  const marketPsd: Psd = {
+    width: mW,
+    height: mH,
+    channels: 3,
+    bitsPerChannel: 8,
+    imageResources: {
+      resolutionInfo: {
+        horizontalResolution: 300,
+        horizontalResolutionUnit: 'PPI',
+        widthUnit: 'Inches',
+        verticalResolution: 300,
+        verticalResolutionUnit: 'PPI',
+        heightUnit: 'Inches',
+      },
+    },
+    children: [
+      { name: 'BG', left: 0, top: 0, canvas: bg as unknown as HTMLCanvasElement },
+      { name: 'Frame 1', left: 150, top: 120, canvas: f1 as unknown as HTMLCanvasElement },
+      { name: 'Demo Photo 1', left: 150, top: 120, clipping: true, canvas: demo1 as unknown as HTMLCanvasElement },
+      { name: 'Frame 2', left: 1950, top: 120, canvas: f2 as unknown as HTMLCanvasElement },
+      { name: 'Demo Photo 2', left: 1950, top: 120, clipping: true, canvas: demo2 as unknown as HTMLCanvasElement },
+      { name: 'Gold Frame Overlay', left: 0, top: 0, canvas: decor as unknown as HTMLCanvasElement },
+    ],
+  };
+
+  const marketPsdFolder = path.join(tmpDir, 'psd_pack', '005 HALDI');
+  fs.mkdirSync(marketPsdFolder, { recursive: true });
+  const marketPsdPath = path.join(marketPsdFolder, 'market_wedding_12x36.psd');
+  fs.writeFileSync(marketPsdPath, writePsdBuffer(marketPsd));
+
+  console.log('3) Inspecting market PSD & batch-scanning Market PSD folder...');
+  const inspection = await inspectMarketPsd(marketPsdPath);
+  assert.strictEqual(
+    inspection.detectedSlotLayerIds.length,
+    2,
+    `Expected 2 auto-detected clipping slots, got ${inspection.detectedSlotLayerIds.length}`
+  );
+  const batchRes = await batchImportMarketPsdFolder(path.join(tmpDir, 'psd_pack'), 'Wedding');
+  assert.strictEqual(batchRes.imported.length, 1, 'Batch folder import should import 1 PSD');
+  assert.strictEqual(batchRes.imported[0].occasion, 'Haldi', 'Should infer Haldi from 005 HALDI folder');
+  assert.strictEqual(batchRes.imported[0].categoryLabel, '005 HALDI');
+  const importedMarketTpl = batchRes.imported[0];
+  assert.strictEqual(importedMarketTpl.slots.length, 2);
+  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category & 2 clipping-mask slots.');
+
+  console.log('4) Generating sample wedding photos & running Auto-Design...');
+  const photos = [];
+  const colors = ['#b45309', '#be185d', '#047857', '#1d4ed8', '#7c2d12'];
+  for (let i = 0; i < colors.length; i++) {
+    const isPortrait = i % 2 === 1;
+    const pw = isPortrait ? 1200 : 1800;
+    const ph = isPortrait ? 1800 : 1200;
+    const pc = createCanvas(pw, ph);
+    const pctx = pc.getContext('2d');
+    pctx.fillStyle = colors[i];
+    pctx.fillRect(0, 0, pw, ph);
+    pctx.fillStyle = '#ffffff';
+    pctx.font = 'bold 90px sans-serif';
+    pctx.fillText(`WEDDING ${i + 1}`, 100, 200);
+    const jpgPath = path.join(tmpDir, `photo_${i + 1}.jpg`);
+    await sharp(pc.toBuffer('image/png')).jpeg({ quality: 92 }).toFile(jpgPath);
+    const item = await importPhotoFile(jpgPath, 'Wedding');
+    assert(item, 'Photo import should succeed');
+    photos.push(item!);
+  }
+
+  const sheets = autoGenerateSheets({
+    photos,
+    templates: [importedMarketTpl, builtins[0]],
+    occasion: 'Wedding',
+    startingSheetNumber: 1,
+  });
+  assert(sheets.length >= 2, `Expected >= 2 auto-generated sheets, got ${sheets.length}`);
+  // Test Skin Smooth + AI Auto Color + Camera Raw grading + Frame Graphics + Bg Tint on first sheet
+  const firstSlotKey = Object.keys(sheets[0].placements)[0];
+  sheets[0].placements[firstSlotKey].adjustments.skinSmooth = 'medium';
+  sheets[0].placements[firstSlotKey].adjustments.autoColor = true;
+  sheets[0].placements[firstSlotKey].adjustments.preset = 'cinematic-gold';
+  sheets[0].placements[firstSlotKey].adjustments.highlights = 15;
+  sheets[0].placements[firstSlotKey].adjustments.shadows = 20;
+  sheets[0].placements[firstSlotKey].adjustments.vibrance = 18;
+  sheets[0].placements[firstSlotKey].adjustments.vignette = 25;
+  sheets[0].placements[firstSlotKey].borderWidth = 8;
+  sheets[0].placements[firstSlotKey].borderColor = '#f5e1a4';
+  sheets[0].placements[firstSlotKey].cornerRadius = 40;
+  sheets[0].placements[firstSlotKey].shadowBlur = 18;
+  sheets[0].customBgColor = '#2a1810';
+  sheets[0].customBgOpacity = 0.25;
+  console.log(`   OK: Auto-generated ${sheets.length} album sheets (with Pro Photo & Frame edits).`);
+
+  console.log('5) Exporting sheets to 300 DPI JPEG & Photoshop-aligned layered PSD...');
+  const project: AlbumProject = {
+    id: 'test-proj',
+    name: 'Test Wedding Album',
+    clientName: 'Test Couple',
+    occasion: 'Wedding',
+    sizePreset: ALBUM_SIZE_PRESETS[0], // 12x36 @ 300 DPI
+    photos,
+    sheets,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const outDir = path.join(tmpDir, 'exports');
+  const tMap = new Map<string, AlbumTemplate>([
+    [importedMarketTpl.id, importedMarketTpl],
+    ...builtins.map((b) => [b.id, b] as const),
+  ]);
+
+  const results = await batchExportSheets(
+    {
+      project,
+      sheetIds: sheets.map((s) => s.id),
+      outputDir: outDir,
+      exportJpeg: true,
+      exportPsd: true,
+      jpegQuality: 95,
+      exportDpi: 150, // verify scalable DPI -> 5400x1800 for 12x36 @ 150 DPI (fast test!)
+      generatePhotoshopJsx: true,
+      exportProofPdf: true,
+      createZipBundle: true,
+    },
+    tMap
+  );
+
+  assert.strictEqual(results.length, sheets.length);
+  for (let idx = 0; idx < results.length; idx++) {
+    const r = results[idx];
+    assert(r.jpegPath && fs.existsSync(r.jpegPath), 'JPEG export file missing');
+    assert(r.psdPath && fs.existsSync(r.psdPath), 'PSD export file missing');
+
+    const jpgMeta = await sharp(r.jpegPath).metadata();
+    assert.strictEqual(jpgMeta.width, 5400);
+    assert.strictEqual(jpgMeta.height, 1800);
+    assert.strictEqual(jpgMeta.density, 150);
+
+    const parsedExportedPsd = readPsd(fs.readFileSync(r.psdPath), {
+      skipCompositeImageData: true,
+      skipLayerImageData: true,
+    });
+    assert.strictEqual(parsedExportedPsd.width, 5400);
+    assert.strictEqual(parsedExportedPsd.height, 1800);
+    assert.strictEqual(
+      parsedExportedPsd.imageResources?.resolutionInfo?.horizontalResolution,
+      150
+    );
+    const hasClippedUserPhoto = (parsedExportedPsd.children || []).some(
+      (l) => l.clipping === true && (l.name || '').includes('photo_')
+    );
+    assert(hasClippedUserPhoto, 'Exported PSD must contain clipping: true user photo layer');
+    if (idx === 0) {
+      const names = (parsedExportedPsd.children || []).map((l) => l.name);
+      assert(names.includes('Custom Background Tint'), 'PSD must include Custom Background Tint');
+      assert(names.includes('Custom Frame Borders'), 'PSD must include Custom Frame Borders');
+    }
+  }
+  assert(results[0].jsxPath && fs.existsSync(results[0].jsxPath), 'JSX script missing');
+  assert(results[0].proofPdfPath && fs.existsSync(results[0].proofPdfPath), 'Proof PDF missing');
+  assert(
+    fs.readFileSync(results[0].proofPdfPath).subarray(0, 8).toString('ascii').startsWith('%PDF-1.4'),
+    'Invalid PDF header'
+  );
+  assert(results[0].zipPath && fs.existsSync(results[0].zipPath), 'ZIP bundle missing');
+  assert.strictEqual(fs.readFileSync(results[0].zipPath).subarray(0, 2).toString('ascii'), 'PK');
+
+  console.log('6) Saving customized sheet as reusable template...');
+  const customTpl = await saveSheetAsTemplate({
+    sheet: sheets[0],
+    baseTemplate: importedMarketTpl,
+    name: 'Saved Gold Custom Template',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+  });
+  assert(fs.existsSync(customTpl.psdFilePath), 'Saved template source.psd missing');
+  assert.strictEqual(customTpl.slots.length, importedMarketTpl.slots.length);
+  console.log('   OK: Saved sheet as reusable template.');
+
+  // Clean up temp test folder
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  console.log('ALL ENGINE TESTS PASSED SUCCESSFULLY!');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
