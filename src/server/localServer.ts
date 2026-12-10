@@ -113,14 +113,22 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Upload raw file from browser <input type="file"> into local uploads dir
+    // Upload raw or chunked file from browser <input type="file"> into local uploads dir
     if (pathname === '/api/upload' && req.method === 'POST') {
       ensureAppDirs();
       const rawName = reqUrl.searchParams.get('name') || `file_${Date.now()}`;
       const rel = reqUrl.searchParams.get('rel') || '';
       const batch = reqUrl.searchParams.get('batch');
+      const uploadId = reqUrl.searchParams.get('uploadId');
+      const chunkIndex = Number(reqUrl.searchParams.get('chunkIndex') ?? -1);
+      const totalChunks = Number(reqUrl.searchParams.get('totalChunks') ?? 0);
+
       const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const safeBatch = batch ? batch.replace(/[^a-zA-Z0-9._-]/g, '_') : uuidv4().slice(0, 8);
+      const safeBatch = uploadId
+        ? uploadId.replace(/[^a-zA-Z0-9._-]/g, '_')
+        : batch
+        ? batch.replace(/[^a-zA-Z0-9._-]/g, '_')
+        : uuidv4().slice(0, 8);
       const safeRelParts = rel
         .split(/[\\/]/)
         .slice(0, -1)
@@ -130,8 +138,31 @@ const server = http.createServer(async (req, res) => {
       const targetDir = safeRelParts.length > 0 ? path.join(batchRoot, ...safeRelParts) : batchRoot;
       fs.mkdirSync(targetDir, { recursive: true });
       const destPath = path.join(targetDir, safeName);
+
+      if (uploadId && totalChunks > 1 && chunkIndex >= 0) {
+        const chunkPath = `${destPath}.part.${chunkIndex}`;
+        await pipeline(req, fs.createWriteStream(chunkPath));
+
+        if (chunkIndex === totalChunks - 1) {
+          const outStream = fs.createWriteStream(destPath);
+          for (let i = 0; i < totalChunks; i++) {
+            const p = `${destPath}.part.${i}`;
+            await pipeline(fs.createReadStream(p), outStream, { end: false });
+            fs.unlinkSync(p);
+          }
+          await new Promise<void>((resolve, reject) => {
+            outStream.on('error', reject);
+            outStream.end(() => resolve());
+          });
+          sendJson(res, 200, { filePath: destPath, folderPath: batchRoot, done: true });
+        } else {
+          sendJson(res, 200, { chunkIndex, done: false });
+        }
+        return;
+      }
+
       await pipeline(req, fs.createWriteStream(destPath));
-      sendJson(res, 200, { filePath: destPath, folderPath: batchRoot });
+      sendJson(res, 200, { filePath: destPath, folderPath: batchRoot, done: true });
       return;
     }
 

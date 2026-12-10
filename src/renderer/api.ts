@@ -77,53 +77,105 @@ function selectBrowserFiles(opts: {
   });
 }
 
-export function uploadBrowserFileWithProgress(
-  file: File,
-  onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void
-): Promise<string> {
+const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks avoid proxy/connection drops
+
+function sendChunkXhr(
+  url: string,
+  blob: Blob,
+  fileName: string,
+  onChunkProgress?: (loaded: number) => void
+): Promise<{ filePath?: string; folderPath?: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/upload?name=${encodeURIComponent(file.name)}`);
-    xhr.timeout = 600000;
+    xhr.open('POST', url);
+    xhr.timeout = 120000;
 
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.round((ev.loaded / Math.max(1, ev.total)) * 100), ev.loaded, ev.total);
+      if (ev.lengthComputable && onChunkProgress) {
+        onChunkProgress(ev.loaded);
       }
     };
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          const data = JSON.parse(xhr.responseText) as { filePath: string };
-          resolve(data.filePath);
+          resolve(JSON.parse(xhr.responseText) as { filePath?: string; folderPath?: string });
         } catch {
-          reject(new Error(`Unexpected response uploading ${file.name}`));
+          reject(new Error(`Unexpected response reading ${fileName}`));
         }
       } else {
-        reject(new Error(`Failed to upload ${file.name} (HTTP ${xhr.status}): ${xhr.responseText || 'Server error'}`));
+        reject(new Error(`Failed to load ${fileName} (HTTP ${xhr.status}): ${xhr.responseText || 'Server error'}`));
       }
     };
 
-    xhr.onerror = () => reject(new Error(`Network error uploading ${file.name}. Check your connection.`));
-    xhr.ontimeout = () => reject(new Error(`Upload timed out for ${file.name}.`));
-    xhr.send(file);
+    xhr.onerror = () => {
+      const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      reject(
+        new Error(
+          isLocal
+            ? `Local EasyAlbum server stopped or could not read ${fileName}. Run "Launch EasyAlbum Studio.bat" or keep localhost:5173 running.`
+            : `Upload connection interrupted for ${fileName}. If you want 100% offline use without internet, open the Desktop App (Launch EasyAlbum Studio.bat) or localhost:5173.`
+        )
+      );
+    };
+    xhr.ontimeout = () => reject(new Error(`Timed out sending ${fileName}.`));
+    xhr.send(blob);
   });
+}
+
+export async function uploadBrowserFileWithProgress(
+  file: File,
+  onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void
+): Promise<string> {
+  const totalBytes = Math.max(1, file.size);
+  const totalChunks = Math.max(1, Math.ceil(totalBytes / UPLOAD_CHUNK_SIZE));
+  const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  if (totalChunks === 1) {
+    const data = await sendChunkXhr(
+      `/api/upload?name=${encodeURIComponent(file.name)}`,
+      file,
+      file.name,
+      (loaded) => onProgress?.(Math.round((loaded / totalBytes) * 100), loaded, totalBytes)
+    );
+    return data.filePath || '';
+  }
+
+  let finalPath = '';
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * UPLOAD_CHUNK_SIZE;
+    const end = Math.min(totalBytes, start + UPLOAD_CHUNK_SIZE);
+    const slice = file.slice(start, end);
+    const url = `/api/upload?name=${encodeURIComponent(file.name)}&uploadId=${encodeURIComponent(
+      uploadId
+    )}&chunkIndex=${i}&totalChunks=${totalChunks}`;
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await sendChunkXhr(url, slice, file.name, (chunkLoaded) => {
+          const overall = Math.min(totalBytes, start + chunkLoaded);
+          onProgress?.(Math.round((overall / totalBytes) * 100), overall, totalBytes);
+        });
+        if (res.filePath) finalPath = res.filePath;
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+    if (lastErr) throw lastErr;
+  }
+
+  onProgress?.(100, totalBytes, totalBytes);
+  return finalPath;
 }
 
 async function uploadBrowserFiles(files: File[]): Promise<string[]> {
   const uploadedPaths: string[] = [];
   for (const file of files) {
-    const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
-      method: 'POST',
-      body: file,
-    });
-    if (!res.ok) {
-      const msg = await res.text().catch(() => '');
-      throw new Error(`Failed to upload ${file.name}${msg ? `: ${msg}` : ''}`);
-    }
-    const data = (await res.json()) as { filePath: string };
-    uploadedPaths.push(data.filePath);
+    uploadedPaths.push(await uploadBrowserFileWithProgress(file));
   }
   return uploadedPaths;
 }
