@@ -219,8 +219,12 @@ const browserApi: DesktopApi = {
     const rawExts = (opts.filters || []).flatMap((f) =>
       f.extensions.flatMap((e) => [`.${e.toLowerCase()}`, `.${e.toUpperCase()}`])
     );
+    const hasImagesOnly =
+      opts.filters?.some((f) => f.extensions.some((e) => /^(jpe?g|png|webp)$/i.test(e))) &&
+      !opts.filters?.some((f) => f.extensions.some((e) => /^psd$/i.test(e)));
+    const accept = hasImagesOnly ? `image/*,${rawExts.join(',')}` : rawExts.join(',');
     const files = await selectBrowserFiles({
-      accept: rawExts.join(','),
+      accept,
       multiple: !!opts.multi,
     });
     if (files.length === 0) return [];

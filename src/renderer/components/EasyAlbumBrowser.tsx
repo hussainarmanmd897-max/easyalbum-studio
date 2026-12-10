@@ -110,7 +110,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
   }, [templates, sizeFilter, categoryFilter, matchSlotCount, selectedPhotoIds.size]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-zinc-950">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-zinc-950 lg:overflow-hidden">
       {/* Sub-tabs matching EasyAlbum Pro ("All", "Unused Only", "Used", "Closeup Photos") */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/75 px-4 py-1.5 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -171,7 +171,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
       {/* Dual Pane Split */}
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-zinc-800 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
         {/* LEFT PANE: Event Photos */}
-        <div className="flex min-h-0 flex-col bg-zinc-950">
+        <div className="flex min-h-[340px] flex-col bg-zinc-950 lg:min-h-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
             <div className="flex items-center gap-3 font-medium">
               <span className="text-zinc-200">
@@ -335,7 +335,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
         </div>
 
         {/* RIGHT PANE: Market & Built-In PSD Templates */}
-        <div className="flex min-h-0 flex-col bg-zinc-950">
+        <div className="flex min-h-[340px] flex-col bg-zinc-950 lg:min-h-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/50 px-4 py-2 text-xs">
             <div className="flex items-center gap-3 font-medium">
               <span className="text-zinc-200">

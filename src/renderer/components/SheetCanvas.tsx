@@ -97,7 +97,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
 
   // Compute fitted canvas dimensions inside container
   const targetRatio = project.sizePreset.widthIn / Math.max(0.1, project.sizePreset.heightIn);
-  const pad = 32;
+  const pad = boxSize.width < 540 ? 10 : 32;
   const availW = Math.max(200, boxSize.width - pad * 2);
   const availH = Math.max(120, boxSize.height - pad * 2);
 
@@ -319,7 +319,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   onSwapSlots(fromSlot, slot.id);
                 }
               }}
-              className={`group absolute cursor-pointer overflow-hidden transition-shadow ${
+              className={`group touch-none absolute cursor-pointer overflow-hidden transition-shadow ${
                 photo ? 'bg-transparent' : 'bg-zinc-800/45'
               }`}
             >
@@ -451,7 +451,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
 
       {/* Floating Quick-Edit Pill for Selected Filled Frame */}
       {selectedSlotId && selectedSlotHasPhoto && selectedSlotPlacement && (
-        <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-2xl backdrop-blur-md">
+        <div className="absolute bottom-2.5 left-1/2 z-20 flex max-w-[95%] -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-2xl backdrop-blur-md">
           <button
             type="button"
             onClick={() => onPickPhotoForSlot(selectedSlotId)}

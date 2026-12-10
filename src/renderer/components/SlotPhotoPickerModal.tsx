@@ -33,11 +33,11 @@ export const SlotPhotoPickerModal: React.FC<SlotPhotoPickerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
@@ -48,8 +48,8 @@ export const SlotPhotoPickerModal: React.FC<SlotPhotoPickerModalProps> = ({
                 Put Photo into {slotName}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Click any photo below — or choose a file directly from your PC — to place it in this
-                frame immediately.
+                Tap any photo below — or choose one directly from your phone or PC — to place it in
+                this frame.
               </p>
             </div>
           </div>

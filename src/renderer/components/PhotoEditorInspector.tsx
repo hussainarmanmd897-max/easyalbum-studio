@@ -117,6 +117,7 @@ interface PhotoEditorInspectorProps {
   onUpdateSheet: (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => void;
   onAddTextOverlay: (presetText?: string) => void;
   isDesignLocked?: boolean;
+  className?: string;
 }
 
 const PRESET_CARDS: Array<{ id: ColorPreset; label: string }> = [
@@ -154,6 +155,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   onUpdateSheet,
   onAddTextOverlay,
   isDesignLocked = false,
+  className,
 }) => {
   const [tab, setTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
 
@@ -167,7 +169,12 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   };
 
   return (
-    <aside className="flex w-76 shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/70 text-xs">
+    <aside
+      className={
+        className ||
+        'flex w-full shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/70 text-xs lg:w-76'
+      }
+    >
       {/* Inspector Tabs */}
       <div className="grid grid-cols-3 border-b border-zinc-800 text-[11px] font-semibold">
         <button

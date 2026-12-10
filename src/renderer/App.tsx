@@ -23,6 +23,7 @@ import {
   Redo2,
   Save,
   Settings,
+  Sliders,
   Sparkles,
   Trash2,
   Undo2,
@@ -71,6 +72,7 @@ export default function App() {
   // Filters & UI state
   const [workspaceMode, setWorkspaceMode] = useState<'designer' | 'browser'>('designer');
   const [leftTab, setLeftTab] = useState<'templates' | 'sheets'>('templates');
+  const [mobilePane, setMobilePane] = useState<'canvas' | 'templates' | 'edit' | 'photos'>('canvas');
   const [templateOccasionFilter, setTemplateOccasionFilter] = useState<string>('All');
   const [templateSourceFilter, setTemplateSourceFilter] = useState<'all' | 'market-psd' | 'builtin'>('all');
   const [photoOccasionFilter, setPhotoOccasionFilter] = useState<string>('All');
@@ -842,15 +844,15 @@ export default function App() {
   return (
     <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       {/* Top Studio Header Bar — Clean & Uncluttered */}
-      <header className="relative z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/95 px-4">
-        <div className="flex items-center gap-2 shrink-0">
+      <header className="relative z-30 flex flex-wrap min-h-13 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/95 px-2.5 py-1.5 sm:px-4">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setActiveProject(null)}
-            className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/70 px-2.5 py-1.5 text-xs text-zinc-200 transition hover:bg-zinc-700"
+            className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/70 px-2 py-1.5 text-xs text-zinc-200 transition hover:bg-zinc-700 sm:px-2.5"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Projects
+            <span className="hidden sm:inline">Projects</span>
           </button>
 
           <button
@@ -859,11 +861,11 @@ export default function App() {
               await persistProject(activeProject, false);
               notify('Project saved.');
             }}
-            className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700"
+            className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 sm:px-2.5"
             title="Save Album Project"
           >
             <Save className="h-3.5 w-3.5 text-emerald-400" />
-            Save
+            <span className="hidden sm:inline">Save</span>
           </button>
 
           <div className="flex items-center rounded-lg border border-zinc-700 bg-zinc-950 p-0.5">
@@ -898,11 +900,11 @@ export default function App() {
         </div>
 
         {/* Center Primary Workflow Switch */}
-        <div className="flex rounded-xl border border-zinc-700/80 bg-zinc-950 p-0.5 text-xs">
+        <div className="order-3 flex w-full justify-center rounded-xl border border-zinc-700/80 bg-zinc-950 p-0.5 text-xs sm:order-none sm:w-auto">
           <button
             type="button"
             onClick={() => setWorkspaceMode('browser')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1 font-semibold transition ${
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition sm:flex-initial sm:px-3.5 ${
               workspaceMode === 'browser'
                 ? 'bg-amber-500 text-zinc-950 shadow'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -914,7 +916,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setWorkspaceMode('designer')}
-            className={`rounded-lg px-3.5 py-1 font-semibold transition ${
+            className={`flex-1 rounded-lg px-2.5 py-1 font-semibold transition sm:flex-initial sm:px-3.5 ${
               workspaceMode === 'designer'
                 ? 'bg-amber-500 text-zinc-950 shadow'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -925,25 +927,26 @@ export default function App() {
         </div>
 
         {/* Right Essential Actions + Clean Photoshop Menu */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={handleAutoDesignSheets}
-            className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 sm:px-3"
             title="Auto-create sheets from selected or unused photos"
           >
             <Wand2 className="h-3.5 w-3.5" />
-            Auto Album
+            <span className="hidden xs:inline sm:inline">Auto</span>
+            <span className="hidden md:inline"> Album</span>
             {selectedPhotoIds.size > 0 && ` (${selectedPhotoIds.size})`}
           </button>
 
           <button
             type="button"
             onClick={() => setIsExportOpen(true)}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+            className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 sm:px-3.5"
           >
             <Download className="h-3.5 w-3.5" />
-            Export
+            <span className="hidden sm:inline">Export</span>
           </button>
 
           <div className="relative">
@@ -1094,10 +1097,18 @@ export default function App() {
         />
       ) : (
         <>
-      {/* Main 3-Column Studio Workspace */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Main 3-Column Studio Workspace (Tabbed cleanly on phones, 3-column on desktop) */}
+      <div
+        className={`min-h-0 flex-1 overflow-hidden ${
+          mobilePane === 'photos' ? 'hidden lg:flex' : 'flex'
+        }`}
+      >
         {/* LEFT SIDEBAR: Templates & Sheets */}
-        <aside className="flex w-76 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/60">
+        <aside
+          className={`${
+            mobilePane === 'templates' ? 'flex w-full' : 'hidden'
+          } shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/60 lg:flex lg:w-76`}
+        >
           <div className="grid grid-cols-2 border-b border-zinc-800 text-xs font-semibold">
             <button
               type="button"
@@ -1258,14 +1269,20 @@ export default function App() {
                       <div className="mt-2 grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleApplyTemplateToCurrentSheet(tpl)}
+                          onClick={() => {
+                            void handleApplyTemplateToCurrentSheet(tpl);
+                            setMobilePane('canvas');
+                          }}
                           className="rounded-lg border border-zinc-700 bg-zinc-800 py-1 text-[11px] font-medium text-zinc-200 hover:border-amber-500 hover:text-amber-300"
                         >
                           Apply Here
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleCreateSheetWithTemplate(tpl)}
+                          onClick={() => {
+                            void handleCreateSheetWithTemplate(tpl);
+                            setMobilePane('canvas');
+                          }}
                           className="rounded-lg border border-zinc-700 bg-zinc-900 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
                         >
                           + New Sheet
@@ -1303,6 +1320,7 @@ export default function App() {
                       onClick={() => {
                         setActiveSheetId(s.id);
                         setSelectedSlotId(tpl?.slots[0]?.id || null);
+                        setMobilePane('canvas');
                       }}
                       className={`cursor-pointer rounded-xl border p-2.5 transition ${
                         isActive
@@ -1380,9 +1398,13 @@ export default function App() {
         </aside>
 
         {/* CENTER WORKSPACE: Sheet Navigation + Live Interactive Canvas */}
-        <main className="flex min-w-0 flex-1 flex-col bg-zinc-950">
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-900/40 px-4 text-xs">
-            <div className="flex items-center gap-2">
+        <main
+          className={`${
+            mobilePane === 'canvas' ? 'flex' : 'hidden'
+          } min-w-0 flex-1 flex-col bg-zinc-950 lg:flex`}
+        >
+          <div className="flex flex-wrap min-h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5 text-xs sm:px-4">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 disabled={activeSheetIndex <= 0}
@@ -1394,9 +1416,9 @@ export default function App() {
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
               </button>
-              <span className="font-medium text-zinc-200">
+              <span className="max-w-44 truncate font-medium text-zinc-200 sm:max-w-none">
                 {activeSheet
-                  ? `Sheet ${activeSheet.sheetNumber} of ${activeProject.sheets.length} — ${activeSheet.title}`
+                  ? `Sheet ${activeSheet.sheetNumber}/${activeProject.sheets.length} — ${activeSheet.title}`
                   : 'No Sheet Selected'}
               </span>
               <button
@@ -1441,7 +1463,7 @@ export default function App() {
                   Fill This Sheet with Selected ({selectedPhotoIds.size})
                 </button>
               )}
-              <span className="text-[11px] text-zinc-500">
+              <span className="hidden xl:inline text-[11px] text-zinc-500">
                 Tip: Drag photo to pan • Wheel to zoom • Alt+Drag slot to swap
               </span>
             </div>
@@ -1489,11 +1511,18 @@ export default function App() {
           onUpdateSheet={updateSheet}
           onAddTextOverlay={handleAddTextOverlay}
           isDesignLocked={activeTemplate?.source === 'market-psd'}
+          className={`${
+            mobilePane === 'edit' ? 'flex w-full' : 'hidden'
+          } shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/70 text-xs lg:flex lg:w-76`}
         />
       </div>
 
-      {/* BOTTOM FILMSTRIP: Occasion Photo Bin */}
-      <section className="flex h-44 shrink-0 flex-col border-t border-zinc-800 bg-zinc-900/80">
+      {/* BOTTOM FILMSTRIP: Occasion Photo Bin (Full-height tab on mobile, h-44 bar on desktop) */}
+      <section
+        className={`${
+          mobilePane === 'photos' ? 'flex min-h-0 flex-1' : 'hidden'
+        } shrink-0 flex-col border-t border-zinc-800 bg-zinc-900/80 lg:flex lg:h-44 lg:flex-none`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-4 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-zinc-200">
@@ -1659,6 +1688,50 @@ export default function App() {
           )}
         </div>
       </section>
+
+      {/* MOBILE NAVIGATION BAR (< 1024px phones & tablets) */}
+      <nav className="grid shrink-0 grid-cols-4 border-t border-zinc-800 bg-zinc-900/95 text-[11px] font-semibold lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane('canvas')}
+          className={`flex flex-col items-center gap-0.5 py-2 transition ${
+            mobilePane === 'canvas' ? 'bg-amber-500/15 text-amber-300' : 'text-zinc-400'
+          }`}
+        >
+          <Layers className="h-4 w-4" />
+          Sheet
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('templates')}
+          className={`flex flex-col items-center gap-0.5 py-2 transition ${
+            mobilePane === 'templates' ? 'bg-amber-500/15 text-amber-300' : 'text-zinc-400'
+          }`}
+        >
+          <LayoutTemplate className="h-4 w-4" />
+          Templates
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('edit')}
+          className={`flex flex-col items-center gap-0.5 py-2 transition ${
+            mobilePane === 'edit' ? 'bg-amber-500/15 text-amber-300' : 'text-zinc-400'
+          }`}
+        >
+          <Sliders className="h-4 w-4" />
+          Edit Photo
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('photos')}
+          className={`flex flex-col items-center gap-0.5 py-2 transition ${
+            mobilePane === 'photos' ? 'bg-amber-500/15 text-amber-300' : 'text-zinc-400'
+          }`}
+        >
+          <ImagePlus className="h-4 w-4" />
+          Photos ({activeProject.photos.length})
+        </button>
+      </nav>
         </>
       )}
 
@@ -1683,6 +1756,7 @@ export default function App() {
           setLeftTab('templates');
           if (applyNow && activeProject) {
             await handleApplyTemplateToCurrentSheet(tpl);
+            setMobilePane('canvas');
             notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) and applied to sheet — click any frame to place photos!`);
           } else {
             notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) — now ready in Templates & PSDs!`);

@@ -122,8 +122,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
+      <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-2.5">
             <Download className="h-5 w-5 text-amber-400" />
             <div>
@@ -146,7 +146,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-4 p-6 text-xs">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-6">
           {error && (
             <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-red-300">
               {error}

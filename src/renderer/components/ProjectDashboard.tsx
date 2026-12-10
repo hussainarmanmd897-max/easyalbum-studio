@@ -59,7 +59,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-zinc-950 p-8">
+    <div className="h-full overflow-y-auto bg-zinc-950 p-4 sm:p-8">
       <div className="mx-auto max-w-6xl space-y-8">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6">
@@ -109,7 +109,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-400">
                     Client / Couple Name
