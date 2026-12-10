@@ -124,10 +124,10 @@ const server = http.createServer(async (req, res) => {
       const totalChunks = Number(reqUrl.searchParams.get('totalChunks') ?? 0);
 
       const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const safeBatch = uploadId
-        ? uploadId.replace(/[^a-zA-Z0-9._-]/g, '_')
-        : batch
+      const safeBatch = batch
         ? batch.replace(/[^a-zA-Z0-9._-]/g, '_')
+        : uploadId
+        ? uploadId.replace(/[^a-zA-Z0-9._-]/g, '_')
         : uuidv4().slice(0, 8);
       const safeRelParts = rel
         .split(/[\\/]/)

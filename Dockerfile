@@ -20,6 +20,7 @@ RUN npm run build
 ENV HOST=0.0.0.0
 ENV PORT=10000
 ENV EASYALBUM_DATA_DIR=/tmp/easyalbum-cloud-data
+ENV NODE_OPTIONS="--max-old-space-size=360"
 
 RUN mkdir -p /tmp/easyalbum-cloud-data && chmod 777 /tmp/easyalbum-cloud-data
 

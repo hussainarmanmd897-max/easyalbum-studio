@@ -125,30 +125,35 @@ function sendChunkXhr(
 
 export async function uploadBrowserFileWithProgress(
   file: File,
-  onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void
+  onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void,
+  extraQuery?: { batch?: string; rel?: string }
 ): Promise<string> {
   const totalBytes = Math.max(1, file.size);
   const totalChunks = Math.max(1, Math.ceil(totalBytes / UPLOAD_CHUNK_SIZE));
   const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const extraQs =
+    (extraQuery?.batch ? `&batch=${encodeURIComponent(extraQuery.batch)}` : '') +
+    (extraQuery?.rel ? `&rel=${encodeURIComponent(extraQuery.rel)}` : '');
 
   if (totalChunks === 1) {
     const data = await sendChunkXhr(
-      `/api/upload?name=${encodeURIComponent(file.name)}`,
+      `/api/upload?name=${encodeURIComponent(file.name)}${extraQs}`,
       file,
       file.name,
       (loaded) => onProgress?.(Math.round((loaded / totalBytes) * 100), loaded, totalBytes)
     );
-    return data.filePath || '';
+    return data.folderPath && extraQuery?.batch ? data.folderPath : data.filePath || '';
   }
 
   let finalPath = '';
+  let finalFolderPath = '';
   for (let i = 0; i < totalChunks; i++) {
     const start = i * UPLOAD_CHUNK_SIZE;
     const end = Math.min(totalBytes, start + UPLOAD_CHUNK_SIZE);
     const slice = file.slice(start, end);
     const url = `/api/upload?name=${encodeURIComponent(file.name)}&uploadId=${encodeURIComponent(
       uploadId
-    )}&chunkIndex=${i}&totalChunks=${totalChunks}`;
+    )}&chunkIndex=${i}&totalChunks=${totalChunks}${extraQs}`;
 
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -158,6 +163,7 @@ export async function uploadBrowserFileWithProgress(
           onProgress?.(Math.round((overall / totalBytes) * 100), overall, totalBytes);
         });
         if (res.filePath) finalPath = res.filePath;
+        if (res.folderPath) finalFolderPath = res.folderPath;
         lastErr = null;
         break;
       } catch (err) {
@@ -169,7 +175,7 @@ export async function uploadBrowserFileWithProgress(
   }
 
   onProgress?.(100, totalBytes, totalBytes);
-  return finalPath;
+  return extraQuery?.batch && finalFolderPath ? finalFolderPath : finalPath;
 }
 
 async function uploadBrowserFiles(files: File[]): Promise<string[]> {
@@ -357,14 +363,7 @@ browserApi.pickFolder = async (title) => {
     let folderPath: string | null = null;
     for (const file of filtered) {
       const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      const res = await fetch(
-        `/api/upload?batch=${encodeURIComponent(batchId)}&name=${encodeURIComponent(file.name)}&rel=${encodeURIComponent(rel)}`,
-        { method: 'POST', body: file }
-      );
-      if (res.ok) {
-        const data = (await res.json()) as { filePath: string; folderPath?: string };
-        folderPath = data.folderPath || folderPath;
-      }
+      folderPath = await uploadBrowserFileWithProgress(file, undefined, { batch: batchId, rel });
     }
     return folderPath;
   }

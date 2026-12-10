@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { createCanvas, loadImage, Canvas, SKRSContext2D } from '@napi-rs/canvas';
 import {
@@ -22,6 +23,12 @@ import {
 import { getTemplatesDir } from './paths';
 
 let canvasInitialized = false;
+
+function canvasToSharp(canvas: Canvas) {
+  return sharp(canvas.data(), {
+    raw: { width: canvas.width, height: canvas.height, channels: 4 },
+  });
+}
 
 export function initAgPsdCanvas(): void {
   if (canvasInitialized) return;
@@ -552,16 +559,40 @@ export async function importMarketPsdTemplate(
   const destPsdPath = path.join(tplDir, 'source.psd');
   fs.copyFileSync(params.sourcePsdPath, destPsdPath);
 
-  let psd: Psd | null;
+  const stat = fs.statSync(destPsdPath);
+  const isLowMemCloud =
+    !!process.env.RENDER ||
+    process.env.EASYALBUM_LOW_MEM === '1' ||
+    os.totalmem() <= 1.2 * 1024 * 1024 * 1024;
+
+  let psd: Psd | null = null;
+  let compositeOnly = false;
   if (lastParsedPsdCache && lastParsedPsdCache.path === params.sourcePsdPath) {
     psd = lastParsedPsdCache.psd;
     lastParsedPsdCache = null;
   } else {
     let buffer: Buffer | null = fs.readFileSync(destPsdPath);
-    psd = readPsdSafe(buffer, {
-      skipCompositeImageData: false,
-      skipLayerImageData: false,
-    });
+    if (isLowMemCloud && stat.size > 30 * 1024 * 1024) {
+      // On 512MB cloud hosting, keep peak RAM safe for huge >30MB 12x36 PSDs by reading composite canvas first
+      psd = readPsdSafe(buffer, {
+        skipCompositeImageData: false,
+        skipLayerImageData: true,
+      });
+      if (psd.canvas) {
+        compositeOnly = true;
+      } else {
+        psd = readPsdSafe(buffer, {
+          skipCompositeImageData: true,
+          skipLayerImageData: false,
+        });
+      }
+    } else {
+      // Skip composite canvas when decoding layers to save ~155MB RAM on 12x36 300 DPI sheets
+      psd = readPsdSafe(buffer, {
+        skipCompositeImageData: true,
+        skipLayerImageData: false,
+      });
+    }
     buffer = null;
   }
 
@@ -622,13 +653,28 @@ export async function importMarketPsdTemplate(
     }
   });
 
-  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 1800);
-  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 1800);
+  let bgCanvas: Canvas;
+  let overlayCanvas: Canvas;
+
+  if (compositeOnly && psd.canvas) {
+    const outScale = Math.min(1800 / Math.max(1, psd.width), 1);
+    const outW = Math.max(1, Math.round(psd.width * outScale));
+    const outH = Math.max(1, Math.round(psd.height * outScale));
+    bgCanvas = createCanvas(outW, outH);
+    const bctx = bgCanvas.getContext('2d');
+    bctx.imageSmoothingEnabled = true;
+    bctx.imageSmoothingQuality = 'high';
+    bctx.drawImage(psd.canvas as unknown as Canvas, 0, 0, outW, outH);
+    overlayCanvas = createCanvas(outW, outH);
+  } else {
+    bgCanvas = compositePsdToCanvas(psd, bgExclude, 1800);
+    overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 1800);
+  }
 
   const bgPath = path.join(tplDir, 'background.png');
   const overlayPath = path.join(tplDir, 'overlay.png');
-  await sharp(bgCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(bgPath);
-  await sharp(overlayCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(overlayPath);
+  await canvasToSharp(bgCanvas).png({ compressionLevel: 1 }).toFile(bgPath);
+  await canvasToSharp(overlayCanvas).png({ compressionLevel: 1 }).toFile(overlayPath);
 
   // Extract slots + alpha masks
   const slots: TemplateSlot[] = [];
@@ -651,7 +697,7 @@ export async function importMarketPsdTemplate(
       const mctx = maskCanvas.getContext('2d');
       mctx.drawImage(maskedSlot, 0, 0, mw, mh);
       const maskFileName = `mask-${slotId}.png`;
-      await sharp(maskCanvas.toBuffer('image/png'))
+      await canvasToSharp(maskCanvas)
         .png({ compressionLevel: 1 })
         .toFile(path.join(tplDir, maskFileName));
       maskFile = maskFileName;
@@ -710,7 +756,7 @@ export async function importMarketPsdTemplate(
   }
 
   const previewPath = path.join(tplDir, 'preview.png');
-  await sharp(previewCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(previewPath);
+  await canvasToSharp(previewCanvas).png({ compressionLevel: 1 }).toFile(previewPath);
 
   const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
   const docWidth = psd.width;

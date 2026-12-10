@@ -599,9 +599,10 @@ export async function exportSheetToJpeg(
   // 4b. Whole-Sheet Gradient & Color Contrast Grade
   applySheetColorGradeToCanvas(canvas, sheet.sheetGrade);
 
-  // 5. Write high-res print JPEG with DPI metadata
-  const pngBuf = canvas.toBuffer('image/png');
-  await sharp(pngBuf)
+  // 5. Write high-res print JPEG with DPI metadata directly from raw canvas RGBA buffer (low RAM!)
+  await sharp(canvas.data(), {
+    raw: { width: targetW, height: targetH, channels: 4 },
+  })
     .withMetadata({ density: exportDpi })
     .jpeg({ quality: Math.max(70, Math.min(100, jpegQuality)), chromaSubsampling: '4:4:4' })
     .toFile(outputPath);
