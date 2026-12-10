@@ -337,7 +337,8 @@ ensureAppDirs();
 ensureBuiltinTemplates()
   .then((list) => console.log(`Ready templates loaded: ${list.length}`))
   .catch((err) => console.error('Failed to pre-warm built-in templates:', err));
-server.requestTimeout = 300000;
+server.requestTimeout = 600000;
+server.headersTimeout = 600000;
 const onListening = () => {
   console.log(`EasyAlbum Studio running on http://localhost:${PORT}`);
 };

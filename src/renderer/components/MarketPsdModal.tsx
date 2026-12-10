@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CheckSquare,
   FileCode2,
@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { ALBUM_SIZE_PRESETS } from '../../shared/presets';
-import { albumApi } from '../api';
+import { albumApi, uploadBrowserFileWithProgress } from '../api';
 import {
   AlbumTemplate,
   OCCASION_CATEGORIES,
@@ -21,7 +21,7 @@ import {
 interface MarketPsdModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImported: (template: AlbumTemplate) => void;
+  onImported: (template: AlbumTemplate, applyNow?: boolean) => void;
 }
 
 export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
@@ -29,7 +29,11 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
   onClose,
   onImported,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState('Uploading PSD & detecting photo frame layers...');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inspection, setInspection] = useState<ParsedPsdInspection | null>(null);
@@ -40,27 +44,66 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleBrowsePsd = async () => {
+  const inspectUploadedOrLocalPath = async (psdPath: string) => {
+    setUploadPct(null);
+    setLoadingStatus('Reading Photoshop layers & auto-detecting photo frames...');
+    const info = await albumApi.inspectPsd(psdPath);
+    setInspection(info);
+    setSelectedSlotIds(new Set(info.detectedSlotLayerIds));
+    setTemplateName(info.fileName.replace(/\.(psd|psb)$/i, ''));
+    setSizePresetId(info.suggestedSizePresetId);
+  };
+
+  const processBrowserFile = async (file: File) => {
+    if (!/\.(psd|psb)$/i.test(file.name)) {
+      setError(`"${file.name}" is not a .psd or .psb file.`);
+      return;
+    }
     setError(null);
     setLoading(true);
+    setUploadPct(0);
+    setLoadingStatus(`Uploading "${file.name}" (0%)...`);
+    try {
+      const uploadedPath = await uploadBrowserFileWithProgress(file, (pct, loaded, total) => {
+        setUploadPct(pct);
+        const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+        const mbTotal = (total / (1024 * 1024)).toFixed(1);
+        setLoadingStatus(`Uploading "${file.name}"... ${pct}% (${mbLoaded} / ${mbTotal} MB)`);
+      });
+      await inspectUploadedOrLocalPath(uploadedPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload or parse PSD file.');
+    } finally {
+      setLoading(false);
+      setUploadPct(null);
+    }
+  };
+
+  const handleBrowsePsd = async () => {
+    setError(null);
+    // In browser / Render / localhost mode, trigger native JSX <input type="file"> synchronously
+    if (!window.albumApi) {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+        fileInputRef.current.click();
+      }
+      return;
+    }
+    setLoading(true);
+    setLoadingStatus('Opening PSD file...');
     try {
       const files = await albumApi.pickFiles({
         title: 'Select Market PSD Template (.psd)',
-        filters: [{ name: 'Adobe Photoshop PSD', extensions: ['psd'] }],
+        filters: [{ name: 'Adobe Photoshop PSD', extensions: ['psd', 'psb'] }],
         multi: false,
       });
       if (!files || files.length === 0) {
         setLoading(false);
         return;
       }
-
-      const info = await albumApi.inspectPsd(files[0]);
-      setInspection(info);
-      setSelectedSlotIds(new Set(info.detectedSlotLayerIds));
-      setTemplateName(info.fileName.replace(/\.psd$/i, ''));
-      setSizePresetId(info.suggestedSizePresetId);
+      await inspectUploadedOrLocalPath(files[0]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload or parse PSD file.');
+      setError(err instanceof Error ? err.message : 'Failed to parse PSD file.');
     } finally {
       setLoading(false);
     }
@@ -75,10 +118,10 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
     });
   };
 
-  const handleSaveTemplate = async () => {
+  const handleSaveTemplate = async (applyNow = true) => {
     if (!inspection) return;
     if (selectedSlotIds.size === 0) {
-      setError('Select at least one layer to act as a Photo Slot (clipping mask frame).');
+      setError('Select at least one layer on the right list to act as a Photo Slot.');
       return;
     }
     setSaving(true);
@@ -91,7 +134,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
         sizePresetId,
         selectedSlotLayerIds: Array.from(selectedSlotIds),
       });
-      onImported(tpl);
+      onImported(tpl, applyNow);
       setInspection(null);
       onClose();
     } catch (err) {
@@ -126,6 +169,18 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
           </button>
         </div>
 
+        {/* Hidden native file input for fast, reliable browser PSD selection */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".psd,.PSD,.psb,.PSB"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void processBrowserFile(file);
+          }}
+        />
+
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-6">
           {error && (
@@ -135,24 +190,46 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
           )}
 
           {!inspection ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-zinc-700 bg-zinc-950/60 px-6 py-16 text-center">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const droppedFile = e.dataTransfer.files?.[0];
+                if (droppedFile) void processBrowserFile(droppedFile);
+              }}
+              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition ${
+                dragOver
+                  ? 'border-amber-400 bg-amber-500/10'
+                  : 'border-zinc-700 bg-zinc-950/60'
+              }`}
+            >
               {loading ? (
                 <>
                   <Loader2 className="mb-3 h-10 w-10 animate-spin text-amber-400" />
-                  <p className="text-sm font-medium text-zinc-200">
-                    Uploading PSD &amp; detecting photo frame layers...
-                  </p>
+                  <p className="text-sm font-medium text-zinc-200">{loadingStatus}</p>
+                  {uploadPct !== null && (
+                    <div className="mt-3 h-2 w-64 overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-amber-500 transition-all duration-150"
+                        style={{ width: `${uploadPct}%` }}
+                      />
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
                   <FolderUp className="mb-3 h-12 w-12 text-amber-400" />
                   <h3 className="text-base font-semibold text-zinc-100">
-                    Select a Market .PSD File
+                    Drop or Select a Market .PSD File
                   </h3>
                   <p className="mt-1.5 max-w-md text-xs text-zinc-400">
-                    Works offline with standard layered PSDs. Clipping-mask shape layers (with demo
-                    photos clipped above them) are detected automatically, or you can click any layer
-                    manually.
+                    Works offline &amp; online with layered 8-bit RGB PSDs. Clipping-mask frames are
+                    detected automatically, or you can check any layer manually.
                   </p>
                   <button
                     type="button"
@@ -347,19 +424,29 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
             Cancel
           </button>
           {inspection && (
-            <button
-              type="button"
-              disabled={saving || selectedSlotIds.size === 0}
-              onClick={handleSaveTemplate}
-              className="flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
-            >
-              {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Sparkles className="h-4 w-4" />
-              )}
-              Save to Template Library ({selectedSlotIds.size} frames)
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={saving || selectedSlotIds.size === 0}
+                onClick={() => handleSaveTemplate(false)}
+                className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50"
+              >
+                Save to Library Only
+              </button>
+              <button
+                type="button"
+                disabled={saving || selectedSlotIds.size === 0}
+                onClick={() => handleSaveTemplate(true)}
+                className="flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+              >
+                {saving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                {saving ? 'Extracting Frames & Overlays...' : `Import & Apply PSD Now (${selectedSlotIds.size} frames)`}
+              </button>
+            </>
           )}
         </div>
       </div>

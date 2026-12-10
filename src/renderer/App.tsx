@@ -1676,12 +1676,17 @@ export default function App() {
       <MarketPsdModal
         isOpen={isMarketPsdOpen}
         onClose={() => setIsMarketPsdOpen(false)}
-        onImported={(tpl) => {
+        onImported={async (tpl, applyNow = true) => {
           setTemplates((prev) => [tpl, ...prev]);
           setTemplateOccasionFilter('All');
           setTemplateSourceFilter('all');
           setLeftTab('templates');
-          notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) — now ready in Templates & PSDs!`);
+          if (applyNow && activeProject) {
+            await handleApplyTemplateToCurrentSheet(tpl);
+            notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) and applied to sheet — click any frame to place photos!`);
+          } else {
+            notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) — now ready in Templates & PSDs!`);
+          }
         }}
       />
 

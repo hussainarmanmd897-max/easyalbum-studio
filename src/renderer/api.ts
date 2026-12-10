@@ -9,8 +9,19 @@ async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
     ...options,
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `Request failed (${res.status})`);
+    const text = await res.text().catch(() => '');
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) throw new Error(parsed.error);
+    } catch (e) {
+      if (e instanceof Error && !/JSON/i.test(e.message) && e.message) throw e;
+    }
+    if (res.status === 502 || res.status === 504) {
+      throw new Error(
+        `Server busy or timed out (${res.status}). On free cloud hosting, try a smaller 8-bit RGB PSD (<60 MB) or run locally on your PC.`
+      );
+    }
+    throw new Error(text.replace(/<[^>]+>/g, ' ').trim().slice(0, 220) || `Request failed (${res.status})`);
   }
   return res.json() as Promise<T>;
 }
@@ -33,15 +44,19 @@ function selectBrowserFiles(opts: {
     document.body.appendChild(input);
 
     let settled = false;
-    const cleanup = () => {
+    const finish = (files: File[]) => {
+      if (settled) return;
+      settled = true;
       if (input.parentNode) input.parentNode.removeChild(input);
+      resolve(files);
     };
 
     input.addEventListener('change', () => {
-      settled = true;
-      const files = Array.from(input.files || []);
-      cleanup();
-      resolve(files);
+      finish(Array.from(input.files || []));
+    });
+
+    input.addEventListener('cancel', () => {
+      finish([]);
     });
 
     window.addEventListener(
@@ -49,15 +64,50 @@ function selectBrowserFiles(opts: {
       () => {
         setTimeout(() => {
           if (!settled) {
-            cleanup();
-            resolve([]);
+            const current = Array.from(input.files || []);
+            if (current.length > 0) finish(current);
+            else finish([]);
           }
-        }, 400);
+        }, 2500);
       },
       { once: true }
     );
 
     input.click();
+  });
+}
+
+export function uploadBrowserFileWithProgress(
+  file: File,
+  onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/upload?name=${encodeURIComponent(file.name)}`);
+    xhr.timeout = 600000;
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.round((ev.loaded / Math.max(1, ev.total)) * 100), ev.loaded, ev.total);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const data = JSON.parse(xhr.responseText) as { filePath: string };
+          resolve(data.filePath);
+        } catch {
+          reject(new Error(`Unexpected response uploading ${file.name}`));
+        }
+      } else {
+        reject(new Error(`Failed to upload ${file.name} (HTTP ${xhr.status}): ${xhr.responseText || 'Server error'}`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error(`Network error uploading ${file.name}. Check your connection.`));
+    xhr.ontimeout = () => reject(new Error(`Upload timed out for ${file.name}.`));
+    xhr.send(file);
   });
 }
 
@@ -108,9 +158,11 @@ const browserApi: DesktopApi = {
     return entered ? entered.trim() : null;
   },
   pickFiles: async (opts) => {
-    const exts = (opts.filters || []).flatMap((f) => f.extensions.map((e) => `.${e}`));
+    const rawExts = (opts.filters || []).flatMap((f) =>
+      f.extensions.flatMap((e) => [`.${e.toLowerCase()}`, `.${e.toUpperCase()}`])
+    );
     const files = await selectBrowserFiles({
-      accept: exts.join(','),
+      accept: rawExts.join(','),
       multiple: !!opts.multi,
     });
     if (files.length === 0) return [];

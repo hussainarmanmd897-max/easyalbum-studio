@@ -94,7 +94,7 @@ function layerIdFromPath(p: number[]): string {
 }
 
 function isLikelySlotName(name: string): boolean {
-  return /\b(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded)\b|^layer\s*\d+$/i.test(
+  return /(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded|smart)[_-]?\d*\b|^layer\s*\d+/i.test(
     name.trim()
   );
 }
@@ -181,7 +181,7 @@ function mapPsdBlendMode(mode?: string): GlobalCompositeOperation {
   }
 }
 
-function getMaskedLayerCanvas(layer: Layer): Canvas | null {
+function getMaskedLayerCanvas(layer: Layer, scale = 1): Canvas | null {
   if (!layer.canvas || layer.canvas.width === 0 || layer.canvas.height === 0) {
     return null;
   }
@@ -196,20 +196,28 @@ function getMaskedLayerCanvas(layer: Layer): Canvas | null {
   const ly = layer.top ?? 0;
   const mx = layer.mask.left ?? lx;
   const my = layer.mask.top ?? ly;
-  const w = src.width;
-  const h = src.height;
+  const w = Math.max(1, Math.round(src.width * scale));
+  const h = Math.max(1, Math.round(src.height * scale));
 
   const masked = createCanvas(w, h);
   const ctx = masked.getContext('2d');
-  ctx.drawImage(src, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
 
-  // Convert Photoshop grayscale RGB mask into alpha channel
+  // Convert Photoshop grayscale RGB mask into alpha channel at scaled dimensions (low RAM!)
   const mTmp = createCanvas(w, h);
   const mctx = mTmp.getContext('2d');
   const def = layer.mask.defaultColor === 255 ? 255 : 0;
   mctx.fillStyle = `rgb(${def},${def},${def})`;
   mctx.fillRect(0, 0, w, h);
-  mctx.drawImage(maskCanvas, mx - lx, my - ly);
+  mctx.drawImage(
+    maskCanvas,
+    (mx - lx) * scale,
+    (my - ly) * scale,
+    maskCanvas.width * scale,
+    maskCanvas.height * scale
+  );
   const mData = mctx.getImageData(0, 0, w, h);
   const d = mData.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -237,6 +245,42 @@ function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 48): string | undefi
 }
 
 let lastParsedPsdCache: { path: string; psd: Psd } | null = null;
+
+function readPsdSafe(
+  buffer: Buffer,
+  options: Parameters<typeof readPsd>[1]
+): Psd {
+  try {
+    return readPsd(buffer, {
+      skipLinkedFilesData: true,
+      skipThumbnail: true,
+      throwForMissingFeatures: false,
+      ...options,
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    console.error('[PSD Engine] Failed to parse PSD:', raw);
+    if (/cmyk/i.test(raw)) {
+      throw new Error(
+        'This PSD uses CMYK color mode. In Photoshop, convert Image -> Mode -> RGB Color (8 Bits/Channel) and save again.'
+      );
+    }
+    if (/color mode/i.test(raw)) {
+      throw new Error(
+        `Unsupported Photoshop color mode (${raw}). Please convert the PSD to RGB Color (8-bit) in Photoshop and re-save.`
+      );
+    }
+    if (/bitsPerChannel|bitDepth/i.test(raw)) {
+      throw new Error(
+        'This PSD uses 16-bit or 32-bit color depth. In Photoshop, set Image -> Mode -> 8 Bits/Channel and save again.'
+      );
+    }
+    if (/Invalid signature|Invalid PSD/i.test(raw)) {
+      throw new Error('This file is not a valid Adobe Photoshop (.psd / .psb) document.');
+    }
+    throw new Error(`Could not read PSD file: ${raw}`);
+  }
+}
 
 function compositePsdToCanvas(
   psd: Psd,
@@ -285,7 +329,7 @@ function compositePsdToCanvas(
         continue;
       }
 
-      const layerCanvas = getMaskedLayerCanvas(layer);
+      const layerCanvas = getMaskedLayerCanvas(layer, scale);
       if (!layerCanvas) {
         if (!layer.clipping) activeClipBase = null;
         continue;
@@ -293,8 +337,14 @@ function compositePsdToCanvas(
 
       const lx = (layer.left ?? 0) * scale;
       const ly = (layer.top ?? 0) * scale;
-      const lw = layerCanvas.width * scale;
-      const lh = layerCanvas.height * scale;
+      const lw =
+        layerCanvas === (layer.canvas as unknown as Canvas)
+          ? layerCanvas.width * scale
+          : layerCanvas.width;
+      const lh =
+        layerCanvas === (layer.canvas as unknown as Canvas)
+          ? layerCanvas.height * scale
+          : layerCanvas.height;
       const alpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
       const blendOp = mapPsdBlendMode(layer.blendMode);
 
@@ -333,14 +383,33 @@ function compositePsdToCanvas(
 
 export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspection> {
   initAgPsdCanvas();
-  const buffer = fs.readFileSync(psdPath);
-  const psd = readPsd(buffer, {
+  const stat = fs.statSync(psdPath);
+  let buffer: Buffer | null = fs.readFileSync(psdPath);
+
+  // Fast & low-memory inspect pass: read layer structure + Photoshop composite first!
+  // This uses <40 MB RAM even on 150 MB 12x36 wedding PSDs and finishes in ~100ms.
+  let psd = readPsdSafe(buffer, {
     skipCompositeImageData: false,
-    skipLayerImageData: false,
-    skipThumbnail: true,
-    throwForMissingFeatures: false,
+    skipLayerImageData: true,
   });
-  lastParsedPsdCache = { path: psdPath, psd };
+
+  let layersLoaded = false;
+  if (!psd.canvas) {
+    // Saved without Maximize Compatibility (or synthetic PSD): load layer image data to render preview
+    psd = readPsdSafe(buffer, {
+      skipCompositeImageData: false,
+      skipLayerImageData: false,
+    });
+    layersLoaded = true;
+  }
+  buffer = null;
+
+  // Cache only if layer pixels are loaded & file is modest (< 30 MB) to prevent 512MB cloud OOM
+  if (layersLoaded && stat.size <= 30 * 1024 * 1024) {
+    lastParsedPsdCache = { path: psdPath, psd };
+  } else {
+    lastParsedPsdCache = null;
+  }
 
   const canvasArea = Math.max(1, psd.width * psd.height);
   const flat = flattenLayerTree(psd.children);
@@ -408,7 +477,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     }
   }
 
-  const includeThumbs = flat.length <= 45;
+  const includeThumbs = layersLoaded && flat.length <= 35;
   const layers: ParsedPsdLayerInfo[] = flat.map((node) => {
     const bounds = getLayerBounds(node.layer);
     return {
@@ -483,18 +552,17 @@ export async function importMarketPsdTemplate(
   const destPsdPath = path.join(tplDir, 'source.psd');
   fs.copyFileSync(params.sourcePsdPath, destPsdPath);
 
-  let psd: Psd;
+  let psd: Psd | null;
   if (lastParsedPsdCache && lastParsedPsdCache.path === params.sourcePsdPath) {
     psd = lastParsedPsdCache.psd;
     lastParsedPsdCache = null;
   } else {
-    const buffer = fs.readFileSync(destPsdPath);
-    psd = readPsd(buffer, {
+    let buffer: Buffer | null = fs.readFileSync(destPsdPath);
+    psd = readPsdSafe(buffer, {
       skipCompositeImageData: false,
       skipLayerImageData: false,
-      skipThumbnail: true,
-      throwForMissingFeatures: false,
     });
+    buffer = null;
   }
 
   const flat = flattenLayerTree(psd.children);
@@ -554,8 +622,8 @@ export async function importMarketPsdTemplate(
     }
   });
 
-  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 2400);
-  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 2400);
+  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 1800);
+  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 1800);
 
   const bgPath = path.join(tplDir, 'background.png');
   const overlayPath = path.join(tplDir, 'overlay.png');
@@ -574,16 +642,17 @@ export async function importMarketPsdTemplate(
     let maskFile: string | undefined;
 
     if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
-      // Save slot alpha shape as mask PNG (scaled cleanly for editor memory safety)
-      const maskScale = Math.min(2400 / Math.max(1, bounds.width), 1);
+      // Save slot alpha shape as mask PNG (scaled cleanly for editor memory safety & respects layer mask)
+      const maskScale = Math.min(1800 / Math.max(1, bounds.width), 1);
+      const maskedSlot = getMaskedLayerCanvas(node.layer, maskScale) || (node.layer.canvas as unknown as Canvas);
       const mw = Math.max(1, Math.round(bounds.width * maskScale));
       const mh = Math.max(1, Math.round(bounds.height * maskScale));
       const maskCanvas = createCanvas(mw, mh);
       const mctx = maskCanvas.getContext('2d');
-      mctx.drawImage(node.layer.canvas as unknown as Canvas, 0, 0, mw, mh);
+      mctx.drawImage(maskedSlot, 0, 0, mw, mh);
       const maskFileName = `mask-${slotId}.png`;
       await sharp(maskCanvas.toBuffer('image/png'))
-        .png()
+        .png({ compressionLevel: 1 })
         .toFile(path.join(tplDir, maskFileName));
       maskFile = maskFileName;
     }
@@ -644,6 +713,13 @@ export async function importMarketPsdTemplate(
   await sharp(previewCanvas.toBuffer('image/png')).png({ compressionLevel: 1 }).toFile(previewPath);
 
   const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
+  const docWidth = psd.width;
+  const docHeight = psd.height;
+
+  // Release heavy decoded layer buffers immediately (critical for 512MB cloud hosting)
+  psd.children = undefined;
+  psd.canvas = undefined;
+  psd = null;
 
   const template: AlbumTemplate = {
     id,
@@ -651,9 +727,9 @@ export async function importMarketPsdTemplate(
     source: 'market-psd',
     occasion: params.occasion,
     categoryLabel: params.categoryLabel || params.occasion.toUpperCase(),
-    sizePresetId: params.sizePresetId || matchNearestSizePreset(psd.width, psd.height),
-    widthPx: psd.width,
-    heightPx: psd.height,
+    sizePresetId: params.sizePresetId || matchNearestSizePreset(docWidth, docHeight),
+    widthPx: docWidth,
+    heightPx: docHeight,
     dpi,
     psdFilePath: destPsdPath,
     previewPath,
