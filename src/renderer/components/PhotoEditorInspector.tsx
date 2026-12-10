@@ -19,10 +19,90 @@ import {
   ColorPreset,
   PhotoAdjustments,
   PhotoItem,
+  SheetColorGrade,
   SkinSmoothLevel,
   SlotPlacement,
   TextOverlay,
 } from '../../shared/types';
+
+const DEFAULT_SHEET_GRADE: SheetColorGrade = {
+  contrast: 0,
+  brightness: 0,
+  saturation: 0,
+  warmth: 0,
+  gradientEnabled: false,
+  gradientColorA: '#f59e0b',
+  gradientColorB: '#831843',
+  gradientAngle: 135,
+  gradientOpacity: 0.22,
+  gradientBlend: 'soft-light',
+};
+
+const SHEET_GRADIENT_PRESETS: Array<{ label: string; patch: Partial<SheetColorGrade> }> = [
+  {
+    label: 'Natural (Off)',
+    patch: { contrast: 0, brightness: 0, saturation: 0, warmth: 0, gradientEnabled: false },
+  },
+  {
+    label: 'Rich Contrast',
+    patch: { contrast: 18, brightness: 4, saturation: 10, warmth: 4, gradientEnabled: false },
+  },
+  {
+    label: 'Golden Wedding',
+    patch: {
+      contrast: 10,
+      brightness: 3,
+      saturation: 6,
+      warmth: 12,
+      gradientEnabled: true,
+      gradientColorA: '#fbbf24',
+      gradientColorB: '#78350f',
+      gradientAngle: 135,
+      gradientOpacity: 0.24,
+      gradientBlend: 'soft-light',
+    },
+  },
+  {
+    label: 'Royal Rose',
+    patch: {
+      contrast: 12,
+      saturation: 8,
+      gradientEnabled: true,
+      gradientColorA: '#f43f5e',
+      gradientColorB: '#4c1d95',
+      gradientAngle: 120,
+      gradientOpacity: 0.22,
+      gradientBlend: 'soft-light',
+    },
+  },
+  {
+    label: 'Teal & Gold',
+    patch: {
+      contrast: 14,
+      saturation: 8,
+      gradientEnabled: true,
+      gradientColorA: '#0d9488',
+      gradientColorB: '#d97706',
+      gradientAngle: 110,
+      gradientOpacity: 0.22,
+      gradientBlend: 'soft-light',
+    },
+  },
+  {
+    label: 'Dreamy Pastel',
+    patch: {
+      contrast: -8,
+      brightness: 10,
+      saturation: -6,
+      gradientEnabled: true,
+      gradientColorA: '#fbcfe8',
+      gradientColorB: '#fef3c7',
+      gradientAngle: 90,
+      gradientOpacity: 0.2,
+      gradientBlend: 'screen',
+    },
+  },
+];
 import { mediaUrl } from '../media';
 
 interface PhotoEditorInspectorProps {
@@ -526,6 +606,154 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs"
               />
             </div>
+
+            {/* Whole-Sheet Gradient & Color Contrast (works on both Built-in & Market PSDs!) */}
+            {(() => {
+              const sg: SheetColorGrade = { ...DEFAULT_SHEET_GRADE, ...(activeSheet.sheetGrade || {}) };
+              const updateGrade = (patch: Partial<SheetColorGrade>) =>
+                onUpdateSheet(activeSheet.id, (s) => ({
+                  ...s,
+                  sheetGrade: { ...DEFAULT_SHEET_GRADE, ...(s.sheetGrade || {}), ...patch },
+                }));
+              return (
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-amber-300">
+                      Sheet Gradient &amp; Contrast
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateGrade(SHEET_GRADIENT_PRESETS[0].patch)}
+                      className="text-[10px] text-zinc-400 underline hover:text-amber-300"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  {/* Quick Look Presets */}
+                  <div className="grid grid-cols-2 gap-1">
+                    {SHEET_GRADIENT_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => updateGrade(p.patch)}
+                        className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[10px] text-zinc-200 hover:border-amber-400 hover:text-amber-200"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Sheet Contrast / Brightness / Saturation / Warmth */}
+                  {[
+                    { key: 'contrast' as const, label: 'Sheet Contrast', min: -40, max: 40 },
+                    { key: 'brightness' as const, label: 'Sheet Brightness', min: -40, max: 40 },
+                    { key: 'saturation' as const, label: 'Sheet Color Vibrancy', min: -40, max: 40 },
+                    { key: 'warmth' as const, label: 'Sheet Warmth', min: -40, max: 40 },
+                  ].map((s) => (
+                    <div key={s.key}>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{s.label}</span>
+                        <span>{sg[s.key] > 0 ? `+${sg[s.key]}` : sg[s.key]}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={s.min}
+                        max={s.max}
+                        value={sg[s.key]}
+                        onChange={(e) => updateGrade({ [s.key]: Number(e.target.value) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                  ))}
+
+                  {/* Sheet Gradient Color Overlay */}
+                  <div className="space-y-2 border-t border-zinc-800 pt-2">
+                    <label className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-zinc-200">
+                      <span>Gradient Color Overlay</span>
+                      <input
+                        type="checkbox"
+                        checked={sg.gradientEnabled}
+                        onChange={(e) => updateGrade({ gradientEnabled: e.target.checked })}
+                        className="accent-amber-500"
+                      />
+                    </label>
+
+                    {sg.gradientEnabled && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <label className="flex items-center gap-1.5 text-zinc-400">
+                            Color 1
+                            <input
+                              type="color"
+                              value={sg.gradientColorA}
+                              onChange={(e) => updateGrade({ gradientColorA: e.target.value })}
+                              className="h-6 w-8 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1.5 text-zinc-400">
+                            Color 2
+                            <input
+                              type="color"
+                              value={sg.gradientColorB}
+                              onChange={(e) => updateGrade({ gradientColorB: e.target.value })}
+                              className="h-6 w-8 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                            />
+                          </label>
+                          <select
+                            value={sg.gradientBlend}
+                            onChange={(e) =>
+                              updateGrade({
+                                gradientBlend: e.target.value as SheetColorGrade['gradientBlend'],
+                              })
+                            }
+                            className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[10px] text-zinc-200"
+                          >
+                            <option value="soft-light">Soft Light</option>
+                            <option value="overlay">Overlay</option>
+                            <option value="screen">Screen</option>
+                            <option value="multiply">Multiply</option>
+                            <option value="normal">Normal</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>Gradient Strength</span>
+                            <span>{Math.round(sg.gradientOpacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={0.75}
+                            step={0.02}
+                            value={sg.gradientOpacity}
+                            onChange={(e) => updateGrade({ gradientOpacity: Number(e.target.value) })}
+                            className="w-full accent-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>Angle</span>
+                            <span>{sg.gradientAngle}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={5}
+                            value={sg.gradientAngle}
+                            onChange={(e) => updateGrade({ gradientAngle: Number(e.target.value) })}
+                            className="w-full accent-amber-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Sheet Background Tint Override */}
             {isDesignLocked ? (

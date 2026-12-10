@@ -12,6 +12,7 @@ import {
   ExportResultItem,
   PhotoAdjustments,
   PhotoItem,
+  SheetColorGrade,
   SlotPlacement,
   TemplateSlot,
 } from '../shared/types';
@@ -410,6 +411,85 @@ async function renderFullBleedPsdPhotoLayer(
   return { canvas: layerCanvas, left, top };
 }
 
+function buildSheetGradientCanvas(
+  width: number,
+  height: number,
+  sg: SheetColorGrade
+): Canvas {
+  const c = createCanvas(width, height);
+  const gctx = c.getContext('2d');
+  const rad = ((sg.gradientAngle - 90) * Math.PI) / 180;
+  const cx = width / 2;
+  const cy = height / 2;
+  const halfLen = (Math.abs(width * Math.cos(rad)) + Math.abs(height * Math.sin(rad))) / 2;
+  const dx = Math.cos(rad) * halfLen;
+  const dy = Math.sin(rad) * halfLen;
+  const grad = gctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+  grad.addColorStop(0, sg.gradientColorA || '#f59e0b');
+  grad.addColorStop(1, sg.gradientColorB || '#831843');
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, width, height);
+  return c;
+}
+
+function applySheetColorGradeToCanvas(
+  canvas: Canvas,
+  sg?: SheetColorGrade
+): void {
+  if (!sg) return;
+  const hasTone =
+    (sg.brightness || 0) !== 0 ||
+    (sg.contrast || 0) !== 0 ||
+    (sg.saturation || 0) !== 0 ||
+    (sg.warmth || 0) !== 0;
+
+  const ctx = canvas.getContext('2d');
+  if (hasTone) {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyAdjustmentsToPixels(imgData.data, {
+      brightness: sg.brightness || 0,
+      contrast: sg.contrast || 0,
+      saturation: sg.saturation || 0,
+      warmth: sg.warmth || 0,
+      preset: 'none',
+    });
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  if (sg.gradientEnabled && sg.gradientOpacity > 0) {
+    const gradCanvas = buildSheetGradientCanvas(canvas.width, canvas.height, sg);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, sg.gradientOpacity));
+    ctx.globalCompositeOperation =
+      sg.gradientBlend === 'normal' ? 'source-over' : sg.gradientBlend;
+    ctx.drawImage(gradCanvas, 0, 0);
+    ctx.restore();
+  }
+}
+
+function appendSheetGradientPsdLayer(
+  children: Layer[],
+  sg: SheetColorGrade | undefined,
+  width: number,
+  height: number
+): void {
+  if (!sg?.gradientEnabled || sg.gradientOpacity <= 0) return;
+  const blendMode: Layer['blendMode'] =
+    sg.gradientBlend === 'soft-light'
+      ? 'soft light'
+      : sg.gradientBlend === 'normal'
+      ? 'normal'
+      : sg.gradientBlend;
+  children.push({
+    name: 'Sheet Gradient Color Overlay',
+    left: 0,
+    top: 0,
+    opacity: sg.gradientOpacity,
+    blendMode,
+    canvas: buildSheetGradientCanvas(width, height, sg) as unknown as HTMLCanvasElement,
+  });
+}
+
 /**
  * Exports a single sheet to a high-resolution print-ready JPEG (e.g. 10800x3600 @ 300 DPI).
  */
@@ -515,6 +595,9 @@ export async function exportSheetToJpeg(
 
   // 4. Custom Text Overlays
   drawTextOverlaysOnCanvas(canvas, sheet, targetW, targetH);
+
+  // 4b. Whole-Sheet Gradient & Color Contrast Grade
+  applySheetColorGradeToCanvas(canvas, sheet.sheetGrade);
 
   // 5. Write high-res print JPEG with DPI metadata
   const pngBuf = canvas.toBuffer('image/png');
@@ -764,6 +847,8 @@ export async function exportSheetToPsd(
       });
     }
 
+    appendSheetGradientPsdLayer(psd.children, sheet.sheetGrade, targetW, targetH);
+
     psd.imageResources = {
       ...(psd.imageResources || {}),
       resolutionInfo: {
@@ -884,6 +969,8 @@ export async function exportSheetToPsd(
       canvas: textCanvas as unknown as HTMLCanvasElement,
     });
   }
+
+  appendSheetGradientPsdLayer(children, sheet.sheetGrade, targetW, targetH);
 
   const doc: Psd = {
     width: targetW,

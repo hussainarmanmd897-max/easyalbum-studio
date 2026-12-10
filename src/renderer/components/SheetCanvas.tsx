@@ -110,6 +110,17 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
 
   const tplDir = template ? template.psdFilePath.replace(/[\\/][^\\/]+$/, '') : '';
   const isMarketPsd = template?.source === 'market-psd';
+  const sg = sheet.sheetGrade;
+  const sheetFilterCss = sg
+    ? [
+        `brightness(${(1 + (sg.brightness || 0) / 100).toFixed(2)})`,
+        `contrast(${(1 + (sg.contrast || 0) / 100).toFixed(2)})`,
+        `saturate(${(1 + (sg.saturation || 0) / 100).toFixed(2)})`,
+        (sg.warmth || 0) > 0 ? `sepia(${((sg.warmth || 0) / 160).toFixed(2)})` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : undefined;
 
   const handlePointerDown = (
     e: React.PointerEvent,
@@ -177,7 +188,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     >
       {/* Sheet Paper Surface */}
       <div
-        style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
+        style={{ width: `${canvasW}px`, height: `${canvasH}px`, filter: sheetFilterCss }}
         className="relative overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80"
       >
         {/* 1. Template Background + Optional Custom Color Tint */}
@@ -408,6 +419,18 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             </div>
           );
         })}
+
+        {/* 4b. Whole-Sheet Gradient Color Overlay */}
+        {sg?.gradientEnabled && (
+          <div
+            style={{
+              background: `linear-gradient(${sg.gradientAngle}deg, ${sg.gradientColorA}, ${sg.gradientColorB})`,
+              opacity: sg.gradientOpacity,
+              mixBlendMode: sg.gradientBlend,
+            }}
+            className="pointer-events-none absolute inset-0"
+          />
+        )}
 
         {/* 5. Center Fold & Bleed Safe Guides */}
         {showGuides && (

@@ -191,7 +191,19 @@ async function main() {
   sheets[0].placements[firstSlotKey].shadowBlur = 18;
   sheets[0].customBgColor = '#2a1810';
   sheets[0].customBgOpacity = 0.25;
-  console.log(`   OK: Auto-generated ${sheets.length} album sheets (with Pro Photo & Frame edits).`);
+  sheets[0].sheetGrade = {
+    contrast: 15,
+    brightness: 5,
+    saturation: 8,
+    warmth: 10,
+    gradientEnabled: true,
+    gradientColorA: '#fbbf24',
+    gradientColorB: '#78350f',
+    gradientAngle: 135,
+    gradientOpacity: 0.22,
+    gradientBlend: 'soft-light',
+  };
+  console.log(`   OK: Auto-generated ${sheets.length} album sheets (with Pro Photo, Sheet Gradient & Frame edits).`);
 
   console.log('5) Exporting sheets to 300 DPI JPEG & Photoshop-aligned layered PSD...');
   const project: AlbumProject = {

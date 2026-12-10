@@ -188,6 +188,19 @@ export interface TextOverlay {
   italic: boolean;
 }
 
+export interface SheetColorGrade {
+  contrast: number;   // -40 to 40
+  brightness: number; // -40 to 40
+  saturation: number; // -40 to 40
+  warmth: number;     // -40 to 40
+  gradientEnabled: boolean;
+  gradientColorA: string;
+  gradientColorB: string;
+  gradientAngle: number;   // 0..360 degrees
+  gradientOpacity: number; // 0..0.75
+  gradientBlend: 'soft-light' | 'overlay' | 'screen' | 'multiply' | 'normal';
+}
+
 export interface AlbumSheet {
   id: string;
   sheetNumber: number;
@@ -199,6 +212,8 @@ export interface AlbumSheet {
   /** Optional custom sheet background tint/color override */
   customBgColor?: string;
   customBgOpacity?: number;
+  /** Whole-sheet color contrast & gradient tone overlay (works on built-in & Market PSDs) */
+  sheetGrade?: SheetColorGrade;
 }
 
 export interface AlbumProject {
