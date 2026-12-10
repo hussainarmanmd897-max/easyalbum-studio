@@ -42,22 +42,25 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
 
   const handleBrowsePsd = async () => {
     setError(null);
-    const files = await albumApi.pickFiles({
-      title: 'Select Market PSD Template (.psd)',
-      filters: [{ name: 'Adobe Photoshop PSD', extensions: ['psd'] }],
-      multi: false,
-    });
-    if (!files || files.length === 0) return;
-
     setLoading(true);
     try {
+      const files = await albumApi.pickFiles({
+        title: 'Select Market PSD Template (.psd)',
+        filters: [{ name: 'Adobe Photoshop PSD', extensions: ['psd'] }],
+        multi: false,
+      });
+      if (!files || files.length === 0) {
+        setLoading(false);
+        return;
+      }
+
       const info = await albumApi.inspectPsd(files[0]);
       setInspection(info);
       setSelectedSlotIds(new Set(info.detectedSlotLayerIds));
       setTemplateName(info.fileName.replace(/\.psd$/i, ''));
       setSizePresetId(info.suggestedSizePresetId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to parse PSD file.');
+      setError(err instanceof Error ? err.message : 'Failed to upload or parse PSD file.');
     } finally {
       setLoading(false);
     }
@@ -137,7 +140,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                 <>
                   <Loader2 className="mb-3 h-10 w-10 animate-spin text-amber-400" />
                   <p className="text-sm font-medium text-zinc-200">
-                    Reading PSD layers &amp; detecting clipping-mask slots...
+                    Uploading PSD &amp; detecting photo frame layers...
                   </p>
                 </>
               ) : (
@@ -355,7 +358,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
-              Save to Template Library
+              Save to Template Library ({selectedSlotIds.size} frames)
             </button>
           )}
         </div>

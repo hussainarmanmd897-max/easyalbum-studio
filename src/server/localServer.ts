@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { pipeline } from 'stream/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { batchExportSheets } from '../main/exportEngine';
 import {
@@ -129,8 +130,7 @@ const server = http.createServer(async (req, res) => {
       const targetDir = safeRelParts.length > 0 ? path.join(batchRoot, ...safeRelParts) : batchRoot;
       fs.mkdirSync(targetDir, { recursive: true });
       const destPath = path.join(targetDir, safeName);
-      const buf = await readBodyBuffer(req);
-      fs.writeFileSync(destPath, buf);
+      await pipeline(req, fs.createWriteStream(destPath));
       sendJson(res, 200, { filePath: destPath, folderPath: batchRoot });
       return;
     }
@@ -337,6 +337,7 @@ ensureAppDirs();
 ensureBuiltinTemplates()
   .then((list) => console.log(`Ready templates loaded: ${list.length}`))
   .catch((err) => console.error('Failed to pre-warm built-in templates:', err));
+server.requestTimeout = 300000;
 const onListening = () => {
   console.log(`EasyAlbum Studio running on http://localhost:${PORT}`);
 };

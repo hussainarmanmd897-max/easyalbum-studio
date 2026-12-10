@@ -64,13 +64,13 @@ function selectBrowserFiles(opts: {
 async function uploadBrowserFiles(files: File[]): Promise<string[]> {
   const uploadedPaths: string[] = [];
   for (const file of files) {
-    const buf = await file.arrayBuffer();
     const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
       method: 'POST',
-      body: buf,
+      body: file,
     });
     if (!res.ok) {
-      throw new Error(`Failed to upload ${file.name}`);
+      const msg = await res.text().catch(() => '');
+      throw new Error(`Failed to upload ${file.name}${msg ? `: ${msg}` : ''}`);
     }
     const data = (await res.json()) as { filePath: string };
     uploadedPaths.push(data.filePath);
@@ -252,11 +252,10 @@ browserApi.pickFolder = async (title) => {
     const batchId = `batch-${Date.now()}`;
     let folderPath: string | null = null;
     for (const file of filtered) {
-      const buf = await file.arrayBuffer();
       const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
       const res = await fetch(
         `/api/upload?batch=${encodeURIComponent(batchId)}&name=${encodeURIComponent(file.name)}&rel=${encodeURIComponent(rel)}`,
-        { method: 'POST', body: buf }
+        { method: 'POST', body: file }
       );
       if (res.ok) {
         const data = (await res.json()) as { filePath: string; folderPath?: string };

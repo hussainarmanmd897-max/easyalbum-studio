@@ -54,7 +54,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
 
   const [sizeFilter, setSizeFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [matchSlotCount, setMatchSlotCount] = useState<boolean>(true);
+  const [matchSlotCount, setMatchSlotCount] = useState<boolean>(false);
   const [psdZoom, setPsdZoom] = useState<number>(186);
 
   const photoOccasions = useMemo(() => {
@@ -468,6 +468,11 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                       <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
                         {tpl.slots.length} frames
                       </span>
+                      {tpl.source === 'market-psd' && (
+                        <span className="absolute left-1.5 top-1.5 rounded bg-sky-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                          MARKET PSD
+                        </span>
+                      )}
                     </div>
                     <div className="truncate border-t border-zinc-800 px-2 py-1 text-[10px] font-medium text-zinc-300">
                       {tpl.name}

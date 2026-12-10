@@ -38,10 +38,49 @@ function getLayerBounds(layer: Layer): {
   width: number;
   height: number;
 } {
-  const left = layer.left ?? 0;
-  const top = layer.top ?? 0;
-  const right = layer.right ?? (layer.canvas ? left + layer.canvas.width : left);
-  const bottom = layer.bottom ?? (layer.canvas ? top + layer.canvas.height : top);
+  let left = layer.left ?? 0;
+  let top = layer.top ?? 0;
+  let right = layer.right ?? (layer.canvas ? left + layer.canvas.width : left);
+  let bottom = layer.bottom ?? (layer.canvas ? top + layer.canvas.height : top);
+
+  if ((right - left <= 0 || bottom - top <= 0) && layer.mask) {
+    const ml = layer.mask.left ?? 0;
+    const mt = layer.mask.top ?? 0;
+    const mr = layer.mask.right ?? ml;
+    const mb = layer.mask.bottom ?? mt;
+    if (mr - ml > 0 && mb - mt > 0) {
+      left = ml;
+      top = mt;
+      right = mr;
+      bottom = mb;
+    }
+  }
+
+  if ((right - left <= 0 || bottom - top <= 0) && layer.vectorMask?.paths?.length) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of layer.vectorMask.paths) {
+      for (const k of p.knots || []) {
+        if (k.points && k.points.length >= 4) {
+          const ax = k.points[2];
+          const ay = k.points[3];
+          if (ax < minX) minX = ax;
+          if (ay < minY) minY = ay;
+          if (ax > maxX) maxX = ax;
+          if (ay > maxY) maxY = ay;
+        }
+      }
+    }
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      left = Math.round(minX);
+      top = Math.round(minY);
+      right = Math.round(maxX);
+      bottom = Math.round(maxY);
+    }
+  }
+
   return {
     left,
     top,
@@ -55,7 +94,13 @@ function layerIdFromPath(p: number[]): string {
 }
 
 function isLikelySlotName(name: string): boolean {
-  return /\b(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape)\b/i.test(
+  return /\b(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded)\b|^layer\s*\d+$/i.test(
+    name.trim()
+  );
+}
+
+function isLikelyNonSlotName(name: string): boolean {
+  return /\b(bg|background|border|stroke|text|title|decor|flower|floral|overlay|vignette|shadow|glow)\b/i.test(
     name
   );
 }
@@ -116,29 +161,28 @@ function renderLayerThumbnailDataUrl(layer: Layer, maxDim = 72): string | undefi
 function compositePsdToCanvas(
   psd: Psd,
   excludeIds: Set<string> = new Set(),
-  onlyBeforeFirstIncluded?: Set<string>
+  maxOutWidth = 3600
 ): Canvas {
-  const w = Math.max(1, psd.width);
-  const h = Math.max(1, psd.height);
+  const scale = Math.min(maxOutWidth / Math.max(1, psd.width), 1);
+  const w = Math.max(1, Math.round(psd.width * scale));
+  const h = Math.max(1, Math.round(psd.height * scale));
   const out = createCanvas(w, h);
   const ctx = out.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
-  // If onlyBeforeFirstIncluded is provided, we walk and stop or filter
+  const clipTmp = createCanvas(w, h);
+  const cctx = clipTmp.getContext('2d');
+
   const drawList = (children: Layer[] | undefined, parentPath: number[], parentHidden: boolean) => {
     if (!children) return;
-    let activeClipBase: { canvas: Canvas; left: number; top: number } | null = null;
+    let activeClipBase: { canvas: Canvas; left: number; top: number; width: number; height: number } | null = null;
 
     for (let i = 0; i < children.length; i++) {
       const layer = children[i];
       const p = [...parentPath, i];
       const id = layerIdFromPath(p);
       const hidden = parentHidden || !!layer.hidden;
-
-      if (onlyBeforeFirstIncluded && onlyBeforeFirstIncluded.has(id)) {
-        // Skip this slot layer & its clipped kids
-        activeClipBase = null;
-        continue;
-      }
 
       if (excludeIds.has(id)) {
         if (!layer.clipping) activeClipBase = null;
@@ -152,7 +196,6 @@ function compositePsdToCanvas(
 
       if (Array.isArray(layer.children)) {
         activeClipBase = null;
-        // Group
         ctx.save();
         if (typeof layer.opacity === 'number') {
           ctx.globalAlpha *= Math.max(0, Math.min(1, layer.opacity));
@@ -167,25 +210,33 @@ function compositePsdToCanvas(
         continue;
       }
 
-      const lx = layer.left ?? 0;
-      const ly = layer.top ?? 0;
+      const lx = (layer.left ?? 0) * scale;
+      const ly = (layer.top ?? 0) * scale;
       const layerCanvas = layer.canvas as unknown as Canvas;
+      const lw = layerCanvas.width * scale;
+      const lh = layerCanvas.height * scale;
       const alpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
 
       if (layer.clipping && activeClipBase) {
-        // Clip this layer to activeClipBase alpha
-        const clipTmp = createCanvas(w, h);
-        const cctx = clipTmp.getContext('2d');
-        cctx.drawImage(activeClipBase.canvas, activeClipBase.left, activeClipBase.top);
+        cctx.clearRect(0, 0, w, h);
+        cctx.globalCompositeOperation = 'source-over';
+        cctx.globalAlpha = 1;
+        cctx.drawImage(
+          activeClipBase.canvas,
+          activeClipBase.left,
+          activeClipBase.top,
+          activeClipBase.width,
+          activeClipBase.height
+        );
         cctx.globalCompositeOperation = 'source-in';
         cctx.globalAlpha = alpha;
-        cctx.drawImage(layerCanvas, lx, ly);
+        cctx.drawImage(layerCanvas, lx, ly, lw, lh);
         ctx.drawImage(clipTmp, 0, 0);
       } else {
-        activeClipBase = { canvas: layerCanvas, left: lx, top: ly };
+        activeClipBase = { canvas: layerCanvas, left: lx, top: ly, width: lw, height: lh };
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.drawImage(layerCanvas, lx, ly);
+        ctx.drawImage(layerCanvas, lx, ly, lw, lh);
         ctx.restore();
       }
     }
@@ -251,8 +302,22 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       const bounds = getLayerBounds(node.layer);
       const areaRatio = (bounds.width * bounds.height) / canvasArea;
       const name = node.layer.name || '';
-      if (areaRatio >= 0.025 && areaRatio <= 0.85 && isLikelySlotName(name)) {
+      if (areaRatio >= 0.02 && areaRatio <= 0.85 && isLikelySlotName(name)) {
         autoSlotIds.add(node.id);
+      }
+    }
+  }
+
+  // Pass 3: Ultimate fallback — bounded medium layers that are not backgrounds/text/decor
+  if (autoSlotIds.size === 0) {
+    for (const node of flat) {
+      if (node.isGroup || node.layer.hidden || node.layer.clipping || node.layer.text) continue;
+      const bounds = getLayerBounds(node.layer);
+      const areaRatio = (bounds.width * bounds.height) / canvasArea;
+      const name = node.layer.name || '';
+      if (areaRatio >= 0.03 && areaRatio <= 0.80 && !isLikelyNonSlotName(name)) {
+        autoSlotIds.add(node.id);
+        if (autoSlotIds.size >= 6) break;
       }
     }
   }
@@ -285,7 +350,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   if (psd.canvas) {
     previewCanvas = psd.canvas as unknown as Canvas;
   } else {
-    previewCanvas = compositePsdToCanvas(psd);
+    previewCanvas = compositePsdToCanvas(psd, new Set(), 960);
   }
   const scale = Math.min(960 / psd.width, 480 / psd.height, 1);
   const pw = Math.max(1, Math.round(psd.width * scale));
@@ -384,8 +449,8 @@ export async function importMarketPsdTemplate(
     }
   });
 
-  const bgCanvas = compositePsdToCanvas(psd, bgExclude);
-  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude);
+  const bgCanvas = compositePsdToCanvas(psd, bgExclude, 3600);
+  const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 3600);
 
   const bgPath = path.join(tplDir, 'background.png');
   const overlayPath = path.join(tplDir, 'overlay.png');
@@ -404,10 +469,13 @@ export async function importMarketPsdTemplate(
     let maskFile: string | undefined;
 
     if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
-      // Save slot alpha shape as mask PNG so irregular/rounded/brush market PSD frames clip accurately
-      const maskCanvas = createCanvas(bounds.width, bounds.height);
+      // Save slot alpha shape as mask PNG (scaled cleanly for editor memory safety)
+      const maskScale = Math.min(2400 / Math.max(1, bounds.width), 1);
+      const mw = Math.max(1, Math.round(bounds.width * maskScale));
+      const mh = Math.max(1, Math.round(bounds.height * maskScale));
+      const maskCanvas = createCanvas(mw, mh);
       const mctx = maskCanvas.getContext('2d');
-      mctx.drawImage(node.layer.canvas as unknown as Canvas, 0, 0, bounds.width, bounds.height);
+      mctx.drawImage(node.layer.canvas as unknown as Canvas, 0, 0, mw, mh);
       const maskFileName = `mask-${slotId}.png`;
       await sharp(maskCanvas.toBuffer('image/png'))
         .png()

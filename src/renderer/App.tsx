@@ -543,15 +543,20 @@ export default function App() {
   const handleImportPsdFolder = async () => {
     const folder = await albumApi.pickFolder('Select Folder Containing Market PSD Templates');
     if (!folder) return;
-    notify('Scanning folder & detecting clipping-mask slots in Market PSDs...');
+    notify('Uploading & scanning Market PSDs for photo frames...');
     try {
       const res = await albumApi.importMarketPsdFolder(folder, importPhotoOccasion);
       if (res.imported.length > 0) {
         setTemplates((prev) => [...res.imported, ...prev]);
+        setTemplateOccasionFilter('All');
+        setTemplateSourceFilter('all');
+        setLeftTab('templates');
       }
       notify(
-        `Imported ${res.imported.length} Market PSD template(s)` +
-          (res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : '!')
+        res.imported.length > 0
+          ? `Imported ${res.imported.length} Market PSD template(s)!` +
+              (res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : '')
+          : `No usable Market PSDs found (${res.skipped[0]?.reason || 'no slots detected'}). Try "Import Single Market PSD" to pick layers manually.`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to scan PSD folder.');
@@ -1672,8 +1677,10 @@ export default function App() {
         onClose={() => setIsMarketPsdOpen(false)}
         onImported={(tpl) => {
           setTemplates((prev) => [tpl, ...prev]);
+          setTemplateOccasionFilter('All');
+          setTemplateSourceFilter('all');
           setLeftTab('templates');
-          notify(`Imported market PSD "${tpl.name}" with ${tpl.slots.length} photo slot(s)!`);
+          notify(`Imported "${tpl.name}" (${tpl.slots.length} frames) — now ready in Templates & PSDs!`);
         }}
       />
 
