@@ -100,8 +100,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     [project.photos]
   );
 
-  // Compute fitted canvas dimensions inside container
-  const targetRatio = project.sizePreset.widthIn / Math.max(0.1, project.sizePreset.heightIn);
+  // Preserve native orientation & exact aspect ratio of Market PSDs (portrait Instagram, square, spread, etc.)
+  const useTemplateDims = template?.source === 'market-psd' && template.widthPx > 0 && template.heightPx > 0;
+  const targetRatio = useTemplateDims
+    ? template.widthPx / Math.max(1, template.heightPx)
+    : project.sizePreset.widthIn / Math.max(0.1, project.sizePreset.heightIn);
   const pad = boxSize.width < 540 ? 10 : 32;
   const availW = Math.max(200, boxSize.width - pad * 2);
   const availH = Math.max(120, boxSize.height - pad * 2);
@@ -491,14 +494,18 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         {/* 5. Center Fold & Bleed Safe Guides */}
         {showGuides && (
           <div className="pointer-events-none absolute inset-0">
-            {/* Bleed / Safe zone ~0.25 in */}
+            {/* Bleed / Safe zone */}
             <div
               style={{
-                inset: `${(0.25 / project.sizePreset.heightIn) * 100}% ${(0.25 / project.sizePreset.widthIn) * 100}%`,
+                inset: useTemplateDims
+                  ? '2.5%'
+                  : `${(0.25 / project.sizePreset.heightIn) * 100}% ${(0.25 / project.sizePreset.widthIn) * 100}%`,
               }}
               className="absolute border border-dashed border-sky-400/50"
             />
-            {project.sizePreset.isSpread && (
+            {(useTemplateDims
+              ? template.widthPx > template.heightPx * 1.45
+              : project.sizePreset.isSpread) && (
               <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 border-l border-dashed border-amber-400/80" />
             )}
           </div>

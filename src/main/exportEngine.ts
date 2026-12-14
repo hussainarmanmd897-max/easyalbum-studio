@@ -490,6 +490,24 @@ function appendSheetGradientPsdLayer(
   });
 }
 
+function resolveExportDimensions(
+  template: AlbumTemplate,
+  project: AlbumProject,
+  exportDpi: number
+): { targetW: number; targetH: number } {
+  const projW = Math.round(project.sizePreset.widthIn * exportDpi);
+  const projH = Math.round(project.sizePreset.heightIn * exportDpi);
+  // Keep Market PSD's native dimensions/orientation whenever it doesn't match the project aspect ratio (e.g. Instagram 1080x1350 portrait PSD)
+  if (template.source === 'market-psd' && template.widthPx > 0 && template.heightPx > 0) {
+    const tplRatio = template.widthPx / template.heightPx;
+    const projRatio = projW / Math.max(1, projH);
+    if (Math.abs(tplRatio - projRatio) / Math.max(0.01, tplRatio) > 0.15) {
+      return { targetW: template.widthPx, targetH: template.heightPx };
+    }
+  }
+  return { targetW: projW, targetH: projH };
+}
+
 /**
  * Exports a single sheet to a high-resolution print-ready JPEG (e.g. 10800x3600 @ 300 DPI).
  */
@@ -501,8 +519,7 @@ export async function exportSheetToJpeg(
   exportDpi: number,
   jpegQuality: number
 ): Promise<string> {
-  const targetW = Math.round(project.sizePreset.widthIn * exportDpi);
-  const targetH = Math.round(project.sizePreset.heightIn * exportDpi);
+  const { targetW, targetH } = resolveExportDimensions(template, project, exportDpi);
   const scaleX = targetW / template.widthPx;
   const scaleY = targetH / template.heightPx;
 
@@ -678,8 +695,7 @@ export async function exportSheetToPsd(
   exportDpi: number
 ): Promise<string> {
   initAgPsdCanvas();
-  const targetW = Math.round(project.sizePreset.widthIn * exportDpi);
-  const targetH = Math.round(project.sizePreset.heightIn * exportDpi);
+  const { targetW, targetH } = resolveExportDimensions(template, project, exportDpi);
   const scaleX = targetW / template.widthPx;
   const scaleY = targetH / template.heightPx;
   const needsScale = Math.abs(scaleX - 1) > 0.002 || Math.abs(scaleY - 1) > 0.002;

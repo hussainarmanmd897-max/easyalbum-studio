@@ -158,7 +158,29 @@ async function main() {
     importedMarketTpl.textLayers && importedMarketTpl.textLayers.length === 1 && importedMarketTpl.textLayers[0].text === 'Shubh Vivah',
     'Market PSD editable text layer should be extracted'
   );
-  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category, screen+mask overlay, extracted PSD text & 2 clipping-mask slots.');
+  // Verify portrait Instagram PSD (1080x1350) detects as portrait 4x5-ig preset instead of 12x36 landscape
+  const igC = createCanvas(1080, 1350);
+  igC.getContext('2d').fillRect(0, 0, 1080, 1350);
+  const igFrame = createCanvas(900, 1100);
+  igFrame.getContext('2d').fillRect(0, 0, 900, 1100);
+  const igPsdPath = path.join(tmpDir, 'insta_portrait.psd');
+  fs.writeFileSync(
+    igPsdPath,
+    writePsdBuffer({
+      width: 1080,
+      height: 1350,
+      channels: 3,
+      bitsPerChannel: 8,
+      children: [
+        { name: 'BG', left: 0, top: 0, canvas: igC as unknown as HTMLCanvasElement },
+        { name: 'Insta Frame', left: 90, top: 125, canvas: igFrame as unknown as HTMLCanvasElement },
+        { name: 'Sample', left: 90, top: 125, clipping: true, canvas: igFrame as unknown as HTMLCanvasElement },
+      ],
+    })
+  );
+  const igInfo = await inspectMarketPsd(igPsdPath);
+  assert.strictEqual(igInfo.suggestedSizePresetId, '4x5-ig', 'Portrait 1080x1350 PSD must match 4x5-ig portrait preset');
+  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category, screen+mask overlay, extracted PSD text, portrait detection & 2 clipping-mask slots.');
 
   console.log('4) Generating sample wedding photos & running Auto-Design...');
   const photos = [];
