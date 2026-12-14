@@ -192,6 +192,15 @@ export interface TextOverlay {
   italic: boolean;
   /** Original PSD layer path if extracted from an imported Market PSD */
   psdLayerPath?: number[];
+  /** Rasterized Photoshop text PNG relative to template dir (pixel-identical when !edited) */
+  imageFile?: string;
+  /** Exact normalized PSD layer bounding box (0..1) */
+  boxX?: number;
+  boxY?: number;
+  boxWidth?: number;
+  boxHeight?: number;
+  originalText?: string;
+  edited?: boolean;
 }
 
 export interface SheetColorGrade {

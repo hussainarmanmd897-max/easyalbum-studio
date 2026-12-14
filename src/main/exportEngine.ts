@@ -298,28 +298,78 @@ async function renderPlacedPhotoCanvas(
   return slotCanvas;
 }
 
-function drawTextOverlaysOnCanvas(
+async function drawTextOverlaysOnCanvas(
   canvas: Canvas,
   sheet: AlbumSheet,
   targetW: number,
-  targetH: number
-): void {
+  targetH: number,
+  tplDir?: string,
+  skipUneditedPsdText = false
+): Promise<void> {
   if (!sheet.textOverlays || sheet.textOverlays.length === 0) return;
   const ctx = canvas.getContext('2d');
   const scaleFactor = targetH / 3600; // Reference 12in @ 300DPI = 3600px
 
   for (const t of sheet.textOverlays) {
+    if (!t.edited && t.imageFile && tplDir) {
+      if (skipUneditedPsdText) continue;
+      const imgPath = path.join(tplDir, t.imageFile);
+      if (fs.existsSync(imgPath)) {
+        const img = await loadImage(imgPath);
+        const bx = Math.round((t.boxX ?? Math.max(0, t.x - (t.boxWidth || 0.3) / 2)) * targetW);
+        const by = Math.round((t.boxY ?? Math.max(0, t.y - (t.boxHeight || 0.1) / 2)) * targetH);
+        const bw = Math.max(1, Math.round((t.boxWidth || img.width / Math.max(1, targetW)) * targetW));
+        const bh = Math.max(1, Math.round((t.boxHeight || img.height / Math.max(1, targetH)) * targetH));
+        ctx.drawImage(img, bx, by, bw, bh);
+        continue;
+      }
+    }
+
     ctx.save();
-    const px = Math.round(t.x * targetW);
-    const py = Math.round(t.y * targetH);
-    const size = Math.max(12, Math.round(t.fontSize * scaleFactor));
+    const size = Math.max(8, Math.round(t.fontSize * scaleFactor));
     const weight = t.bold ? 'bold ' : '';
     const style = t.italic ? 'italic ' : '';
     ctx.font = `${style}${weight}${size}px "${t.fontFamily}", Georgia, serif`;
     ctx.fillStyle = t.color || '#ffffff';
     ctx.textAlign = t.align || 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(t.text, px, py);
+
+    const maxWidth = (t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.85) * targetW;
+    const paragraphs = (t.text || '').split(/\r?\n/);
+    const lines: string[] = [];
+    for (const para of paragraphs) {
+      if (!para.trim()) {
+        lines.push('');
+        continue;
+      }
+      const words = para.split(/\s+/);
+      let line = '';
+      for (const word of words) {
+        const testLine = line ? `${line} ${word}` : word;
+        if (ctx.measureText(testLine).width > maxWidth && line) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = testLine;
+        }
+      }
+      if (line) lines.push(line);
+    }
+
+    const lineHeight = size * 1.32;
+    const centerX = Math.round(t.x * targetW);
+    const drawX =
+      t.align === 'left'
+        ? Math.round((t.boxX ?? t.x - (t.boxWidth || 0.4) / 2) * targetW)
+        : t.align === 'right'
+        ? Math.round(((t.boxX ?? t.x - (t.boxWidth || 0.4) / 2) + (t.boxWidth || 0.4)) * targetW)
+        : centerX;
+    const totalH = lines.length * lineHeight;
+    let curY = Math.round(t.y * targetH - totalH / 2 + lineHeight / 2);
+    for (const line of lines) {
+      ctx.fillText(line, drawX, curY);
+      curY += lineHeight;
+    }
     ctx.restore();
   }
 }
@@ -610,8 +660,8 @@ export async function exportSheetToJpeg(
     ctx.drawImage(ovImg, 0, 0, targetW, targetH);
   }
 
-  // 4. Custom Text Overlays
-  drawTextOverlaysOnCanvas(canvas, sheet, targetW, targetH);
+  // 4. Custom & PSD Text Overlays
+  await drawTextOverlaysOnCanvas(canvas, sheet, targetW, targetH, tplDir);
 
   // 4b. Whole-Sheet Gradient & Color Contrast Grade
   applySheetColorGradeToCanvas(canvas, sheet.sheetGrade);
@@ -852,7 +902,10 @@ export async function exportSheetToPsd(
       });
     }
 
-    // Hide original extracted PSD text layers (we re-render sheet.textOverlays so user edits take effect)
+    // Only hide original Photoshop text layers if the user edited/deleted them; untouched ones stay native PSD text!
+    const editedOrCustomTexts = (sheet.textOverlays || []).filter(
+      (t) => t.edited || !t.psdLayerPath
+    );
     if (template.textLayers && template.textLayers.length > 0 && psd.children) {
       const getByPath = (children: Layer[], p: number[]): Layer | undefined => {
         let curList: Layer[] | undefined = children;
@@ -864,17 +917,33 @@ export async function exportSheetToPsd(
         }
         return found;
       };
+      const sheetTextById = new Map((sheet.textOverlays || []).map((t) => [t.id, t]));
       for (const tl of template.textLayers) {
         if (!tl.psdLayerPath) continue;
-        const orig = getByPath(psd.children, tl.psdLayerPath);
-        if (orig) orig.hidden = true;
+        const currentItem = sheetTextById.get(tl.id);
+        const stillSame =
+          currentItem &&
+          !currentItem.edited &&
+          currentItem.text === tl.text &&
+          currentItem.color === tl.color;
+        if (!stillSame) {
+          const orig = getByPath(psd.children, tl.psdLayerPath);
+          if (orig) orig.hidden = true;
+        }
       }
     }
 
-    // Add Custom Text Overlays if any
-    if (sheet.textOverlays && sheet.textOverlays.length > 0) {
+    // Add Edited or Custom Text Overlays if any
+    if (editedOrCustomTexts.length > 0) {
       const textCanvas = createCanvas(targetW, targetH);
-      drawTextOverlaysOnCanvas(textCanvas, sheet, targetW, targetH);
+      await drawTextOverlaysOnCanvas(
+        textCanvas,
+        { ...sheet, textOverlays: editedOrCustomTexts },
+        targetW,
+        targetH,
+        path.dirname(template.psdFilePath),
+        true
+      );
       psd.children.push({
         name: 'Custom Sheet Titles',
         left: 0,
@@ -997,7 +1066,7 @@ export async function exportSheetToPsd(
 
   if (sheet.textOverlays && sheet.textOverlays.length > 0) {
     const textCanvas = createCanvas(targetW, targetH);
-    drawTextOverlaysOnCanvas(textCanvas, sheet, targetW, targetH);
+    await drawTextOverlaysOnCanvas(textCanvas, sheet, targetW, targetH, tplDir);
     children.push({
       name: 'Custom Sheet Titles',
       left: 0,

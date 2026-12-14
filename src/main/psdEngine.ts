@@ -290,6 +290,18 @@ function readPsdSafe(
   }
 }
 
+function rgbColorToCss(color: unknown): string | null {
+  if (!color || typeof color !== 'object') return null;
+  const c = color as { r?: number; g?: number; b?: number };
+  if (typeof c.r === 'number' && typeof c.g === 'number' && typeof c.b === 'number') {
+    return `rgb(${Math.max(0, Math.min(255, Math.round(c.r)))}, ${Math.max(
+      0,
+      Math.min(255, Math.round(c.g))
+    )}, ${Math.max(0, Math.min(255, Math.round(c.b)))})`;
+  }
+  return null;
+}
+
 function compositePsdToCanvas(
   psd: Psd,
   excludeIds: Set<string> = new Set(),
@@ -302,6 +314,12 @@ function compositePsdToCanvas(
   const ctx = out.getContext('2d');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
+
+  const docAbCss = rgbColorToCss(psd.artboards?.docDefaultNewArtboardBackgroundColor);
+  if (docAbCss) {
+    ctx.fillStyle = docAbCss;
+    ctx.fillRect(0, 0, w, h);
+  }
 
   const clipTmp = createCanvas(w, h);
   const cctx = clipTmp.getContext('2d');
@@ -332,19 +350,50 @@ function compositePsdToCanvas(
         if (typeof layer.opacity === 'number') {
           ctx.globalAlpha *= Math.max(0, Math.min(1, layer.opacity));
         }
+        const abColor = rgbColorToCss(layer.artboard?.color);
+        if (abColor && layer.artboard?.rect) {
+          const r = layer.artboard.rect;
+          ctx.fillStyle = abColor;
+          ctx.fillRect(
+            Math.round((r.left || 0) * scale),
+            Math.round((r.top || 0) * scale),
+            Math.max(1, Math.round(((r.right || psd.width) - (r.left || 0)) * scale)),
+            Math.max(1, Math.round(((r.bottom || psd.height) - (r.top || 0)) * scale))
+          );
+        }
         drawList(layer.children, p, hidden);
         ctx.restore();
         continue;
       }
 
-      const layerCanvas = getMaskedLayerCanvas(layer, scale);
+      let layerCanvas = getMaskedLayerCanvas(layer, scale);
+      let isVectorSynth = false;
+      if (!layerCanvas && layer.vectorFill?.type === 'color') {
+        const vfCss = rgbColorToCss(layer.vectorFill.color);
+        if (vfCss) {
+          const lb = getLayerBounds(layer);
+          const vx = lb.width > 0 ? lb.left : 0;
+          const vy = lb.height > 0 ? lb.top : 0;
+          const vw = Math.max(1, Math.round((lb.width > 0 ? lb.width : psd.width) * scale));
+          const vh = Math.max(1, Math.round((lb.height > 0 ? lb.height : psd.height) * scale));
+          const vCan = createCanvas(vw, vh);
+          const vCtx = vCan.getContext('2d');
+          vCtx.fillStyle = vfCss;
+          vCtx.fillRect(0, 0, vw, vh);
+          layerCanvas = vCan;
+          isVectorSynth = true;
+          void vx;
+          void vy;
+        }
+      }
       if (!layerCanvas) {
         if (!layer.clipping) activeClipBase = null;
         continue;
       }
 
-      const lx = (layer.left ?? 0) * scale;
-      const ly = (layer.top ?? 0) * scale;
+      const lb = isVectorSynth ? getLayerBounds(layer) : null;
+      const lx = ((lb && lb.width > 0 ? lb.left : layer.left) ?? 0) * scale;
+      const ly = ((lb && lb.height > 0 ? lb.top : layer.top) ?? 0) * scale;
       const lw =
         layerCanvas === (layer.canvas as unknown as Canvas)
           ? layerCanvas.width * scale
@@ -353,7 +402,10 @@ function compositePsdToCanvas(
         layerCanvas === (layer.canvas as unknown as Canvas)
           ? layerCanvas.height * scale
           : layerCanvas.height;
-      const alpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
+      const opAlpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
+      const fillAlpha =
+        typeof layer.fillOpacity === 'number' ? Math.max(0, Math.min(1, layer.fillOpacity)) : 1;
+      const alpha = opAlpha * fillAlpha;
       const blendOp = mapPsdBlendMode(layer.blendMode);
 
       if (layer.clipping && activeClipBase) {
@@ -588,9 +640,9 @@ export async function importMarketPsdTemplate(
         });
       }
     } else {
-      // Skip composite canvas when decoding layers to save ~155MB RAM on 12x36 300 DPI sheets
+      // Load composite canvas for small/medium PSDs (<=25MB) so Photoshop adjustment tones & previews stay 100% accurate
       psd = readPsdSafe(buffer, {
-        skipCompositeImageData: true,
+        skipCompositeImageData: stat.size > 25 * 1024 * 1024,
         skipLayerImageData: false,
       });
     }
@@ -654,23 +706,25 @@ export async function importMarketPsdTemplate(
     }
   });
 
-  // Extract editable Photoshop text layers so users can change PSD text inside EasyAlbum
+  // Extract editable Photoshop text layers so unedited text stays 100% pixel-identical
+  // (saved as txt-N.png from Photoshop's layer.canvas) and edits wrap cleanly!
   const extractedTextLayers: TextOverlay[] = [];
   if (!compositeOnly) {
     for (const node of flat) {
       if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) continue;
       if (node.isGroup || node.layer.hidden || !node.layer.text?.text) continue;
-      const rawText = node.layer.text.text.replace(/\r/g, ' ').trim();
+      const rawText = node.layer.text.text.replace(/\r\n?/g, '\n').trim();
       if (!rawText) continue;
       const bounds = getLayerBounds(node.layer);
-      const cx =
-        bounds.width > 0
-          ? Math.max(0.05, Math.min(0.95, (bounds.left + bounds.width / 2) / Math.max(1, psd.width)))
-          : 0.5;
-      const cy =
-        bounds.height > 0
-          ? Math.max(0.05, Math.min(0.95, (bounds.top + bounds.height / 2) / Math.max(1, psd.height)))
-          : 0.1;
+      const docW = Math.max(1, psd.width);
+      const docH = Math.max(1, psd.height);
+      const boxW = bounds.width > 0 ? bounds.width / docW : 0.4;
+      const boxH = bounds.height > 0 ? bounds.height / docH : 0.08;
+      const boxX = bounds.width > 0 ? bounds.left / docW : 0.3;
+      const boxY = bounds.height > 0 ? bounds.top / docH : 0.1;
+      const cx = Math.max(0.05, Math.min(0.95, boxX + boxW / 2));
+      const cy = Math.max(0.05, Math.min(0.95, boxY + boxH / 2));
+
       const style = node.layer.text.style;
       const fill = style?.fillColor as { r?: number; g?: number; b?: number } | undefined;
       const hexColor =
@@ -679,16 +733,38 @@ export async function importMarketPsdTemplate(
             [fill.r, fill.g, fill.b]
               .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
               .join('')
-          : '#f5e1a4';
-      const refSize = Math.round(
-        ((style?.fontSize || 48) * 3600) / Math.max(1, psd.height)
-      );
+          : '#18181b';
+      const refSize = Math.round(((style?.fontSize || 36) * 3600) / docH);
+
+      let imageFile: string | undefined;
+      if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
+        const txtIdx = extractedTextLayers.length + 1;
+        const txtScale = Math.min(1800 / Math.max(1, bounds.width), 1);
+        const txtMasked =
+          getMaskedLayerCanvas(node.layer, txtScale) || (node.layer.canvas as unknown as Canvas);
+        const tw = Math.max(1, Math.round((bounds.width || node.layer.canvas.width) * txtScale));
+        const th = Math.max(1, Math.round((bounds.height || node.layer.canvas.height) * txtScale));
+        const tCanvas = createCanvas(tw, th);
+        tCanvas.getContext('2d').drawImage(txtMasked, 0, 0, tw, th);
+        const txtFileName = `txt-${txtIdx}.png`;
+        await canvasToSharp(tCanvas)
+          .png({ compressionLevel: 1 })
+          .toFile(path.join(tplDir, txtFileName));
+        imageFile = txtFileName;
+      }
+
       extractedTextLayers.push({
         id: `psdtxt-${extractedTextLayers.length + 1}`,
         text: rawText,
+        originalText: rawText,
+        edited: false,
         x: cx,
         y: cy,
-        fontSize: Math.max(28, Math.min(260, refSize)),
+        boxX,
+        boxY,
+        boxWidth: boxW,
+        boxHeight: boxH,
+        fontSize: Math.max(10, Math.min(260, refSize)),
         fontFamily: style?.font?.name?.toLowerCase().includes('script')
           ? 'Brush Script MT'
           : style?.font?.name?.toLowerCase().includes('arial') ||
@@ -696,16 +772,19 @@ export async function importMarketPsdTemplate(
           ? 'Arial'
           : 'Georgia',
         color: hexColor,
-        align: 'center',
-        bold: true,
+        align: rawText.includes('\n') ? 'left' : 'center',
+        bold: false,
         italic: false,
         psdLayerPath: node.path,
+        imageFile,
       });
-      // Exclude original text from static background/overlay so user edits replace it cleanly
+      // Exclude original text from static background/overlay so txt-N.png or edits control it cleanly
       bgExclude.add(node.id);
       overlayExclude.add(node.id);
     }
   }
+
+  const hasAdjustmentLayer = flat.some((n) => !n.layer.hidden && !!n.layer.adjustment);
 
   let bgCanvas: Canvas;
   let overlayCanvas: Canvas;
@@ -723,6 +802,28 @@ export async function importMarketPsdTemplate(
   } else {
     bgCanvas = compositePsdToCanvas(psd, bgExclude, 1800);
     overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 1800);
+
+    // If PSD contains Photoshop Adjustment Layers (e.g. Levels/Curves/Photo Filter/Solid Fill tone)
+    // and psd.canvas is available, sample the subtle overall tint / use composite tone outside slots
+    if (hasAdjustmentLayer && psd.canvas) {
+      const compCanvas = createCanvas(bgCanvas.width, bgCanvas.height);
+      compCanvas.getContext('2d').drawImage(psd.canvas as unknown as Canvas, 0, 0, bgCanvas.width, bgCanvas.height);
+      const compData = compCanvas.getContext('2d').getImageData(4, 4, 1, 1).data;
+      const bgData = bgCanvas.getContext('2d').getImageData(4, 4, 1, 1).data;
+      const diff =
+        Math.abs(compData[0] - bgData[0]) +
+        Math.abs(compData[1] - bgData[1]) +
+        Math.abs(compData[2] - bgData[2]);
+      if (diff > 12) {
+        // Tint background toward Photoshop's actual rendered corner paper color!
+        const bctx = bgCanvas.getContext('2d');
+        bctx.save();
+        bctx.fillStyle = `rgb(${compData[0]}, ${compData[1]}, ${compData[2]})`;
+        bctx.globalCompositeOperation = 'multiply';
+        bctx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
+        bctx.restore();
+      }
+    }
   }
 
   const bgPath = path.join(tplDir, 'background.png');

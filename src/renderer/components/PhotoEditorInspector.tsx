@@ -860,15 +860,40 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 key={txt.id}
                 className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-2.5"
               >
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
+                {txt.imageFile && (
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className={txt.edited ? 'text-amber-300' : 'text-emerald-300'}>
+                      {txt.edited ? 'Edited Text (Live Font)' : 'Original PSD Typography'}
+                    </span>
+                    {txt.edited && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSheet(activeSheet.id, (s) => ({
+                            ...s,
+                            textOverlays: s.textOverlays.map((t) =>
+                              t.id === txt.id
+                                ? { ...t, text: t.originalText || t.text, edited: false }
+                                : t
+                            ),
+                          }))
+                        }
+                        className="text-sky-400 underline hover:text-sky-300"
+                      >
+                        Reset PSD Font
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="flex items-start gap-1.5">
+                  <textarea
+                    rows={txt.text.includes('\n') || txt.text.length > 40 ? 3 : 1}
                     value={txt.text}
                     onChange={(e) =>
                       onUpdateSheet(activeSheet.id, (s) => ({
                         ...s,
                         textOverlays: s.textOverlays.map((t) =>
-                          t.id === txt.id ? { ...t, text: e.target.value } : t
+                          t.id === txt.id ? { ...t, text: e.target.value, edited: true } : t
                         ),
                       }))
                     }
@@ -881,7 +906,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       onUpdateSheet(activeSheet.id, (s) => ({
                         ...s,
                         textOverlays: s.textOverlays.map((t) =>
-                          t.id === txt.id ? { ...t, color: e.target.value } : t
+                          t.id === txt.id ? { ...t, color: e.target.value, edited: true } : t
                         ),
                       }))
                     }
@@ -908,7 +933,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       onUpdateSheet(activeSheet.id, (s) => ({
                         ...s,
                         textOverlays: s.textOverlays.map((t) =>
-                          t.id === txt.id ? { ...t, fontFamily: e.target.value } : t
+                          t.id === txt.id ? { ...t, fontFamily: e.target.value, edited: true } : t
                         ),
                       }))
                     }
@@ -921,14 +946,16 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </select>
                   <input
                     type="number"
-                    min={24}
+                    min={8}
                     max={300}
                     value={txt.fontSize}
                     onChange={(e) =>
                       onUpdateSheet(activeSheet.id, (s) => ({
                         ...s,
                         textOverlays: s.textOverlays.map((t) =>
-                          t.id === txt.id ? { ...t, fontSize: Number(e.target.value) || 84 } : t
+                          t.id === txt.id
+                            ? { ...t, fontSize: Number(e.target.value) || 36, edited: true }
+                            : t
                         ),
                       }))
                     }

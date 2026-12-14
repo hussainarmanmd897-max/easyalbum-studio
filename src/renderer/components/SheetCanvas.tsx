@@ -454,25 +454,58 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           />
         )}
 
-        {/* 4. Text Overlays */}
+        {/* 4. Text Overlays (pixel-exact PSD PNG when untouched, wrapped live text when edited) */}
         {sheet.textOverlays.map((t) => {
+          if (!t.edited && t.imageFile && tplDir) {
+            const leftPct = (t.boxX ?? Math.max(0, t.x - (t.boxWidth || 0.3) / 2)) * 100;
+            const topPct = (t.boxY ?? Math.max(0, t.y - (t.boxHeight || 0.1) / 2)) * 100;
+            const wPct = (t.boxWidth || 0.35) * 100;
+            const hPct = (t.boxHeight || 0.1) * 100;
+            return (
+              <img
+                key={t.id}
+                src={mediaUrl(`${tplDir}/${t.imageFile}`)}
+                alt={t.text}
+                draggable={false}
+                style={{
+                  left: `${leftPct}%`,
+                  top: `${topPct}%`,
+                  width: `${wPct}%`,
+                  height: `${hPct}%`,
+                }}
+                className="pointer-events-none absolute object-contain select-none"
+              />
+            );
+          }
+
           const scaleFactor = canvasH / 3600;
-          const fontPx = Math.max(10, t.fontSize * scaleFactor);
+          const fontPx = Math.max(4, t.fontSize * scaleFactor);
+          const posLeftPct =
+            t.align === 'left' && typeof t.boxX === 'number'
+              ? t.boxX * 100
+              : t.align === 'right' && typeof t.boxX === 'number' && typeof t.boxWidth === 'number'
+              ? (t.boxX + t.boxWidth) * 100
+              : t.x * 100;
+          const translateX =
+            t.align === 'left' ? '0%' : t.align === 'right' ? '-100%' : '-50%';
           return (
             <div
               key={t.id}
               style={{
-                left: `${t.x * 100}%`,
+                left: `${posLeftPct}%`,
                 top: `${t.y * 100}%`,
+                maxWidth: `${(t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.88) * 100}%`,
                 fontSize: `${fontPx}px`,
+                lineHeight: 1.32,
                 fontFamily: `${t.fontFamily}, Georgia, serif`,
                 color: t.color,
                 fontWeight: t.bold ? 700 : 400,
                 fontStyle: t.italic ? 'italic' : 'normal',
                 textAlign: t.align,
-                transform: 'translate(-50%, -50%)',
+                whiteSpace: 'pre-wrap',
+                transform: `translate(${translateX}, -50%)`,
               }}
-              className="pointer-events-none absolute whitespace-nowrap drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)] select-none"
+              className="pointer-events-none absolute break-words select-none"
             >
               {t.text}
             </div>
