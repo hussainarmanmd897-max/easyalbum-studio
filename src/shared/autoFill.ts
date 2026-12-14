@@ -6,7 +6,16 @@ import {
   OccasionCategory,
   PhotoItem,
   SlotPlacement,
+  TextOverlay,
 } from './types';
+
+export function cloneTemplateTextOverlays(template?: AlbumTemplate): TextOverlay[] {
+  if (!template?.textLayers || template.textLayers.length === 0) return [];
+  return template.textLayers.map((t) => ({
+    ...t,
+    id: `txt-${uuidv4().slice(0, 6)}`,
+  }));
+}
 
 export function createEmptyPlacements(template: AlbumTemplate): Record<string, SlotPlacement> {
   const placements: Record<string, SlotPlacement> = {};
@@ -131,7 +140,7 @@ export function autoGenerateSheets(params: {
       occasion,
       templateId: chosenTemplate.id,
       placements,
-      textOverlays: [],
+      textOverlays: cloneTemplateTextOverlays(chosenTemplate),
     });
 
     sheetNo++;

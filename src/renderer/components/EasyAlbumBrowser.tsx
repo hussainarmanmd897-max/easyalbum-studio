@@ -54,6 +54,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
 
   const [sizeFilter, setSizeFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [psdSearch, setPsdSearch] = useState<string>('');
   const [matchSlotCount, setMatchSlotCount] = useState<boolean>(false);
   const [psdZoom, setPsdZoom] = useState<number>(186);
 
@@ -98,6 +99,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
   }, [templates]);
 
   const filteredTemplates = useMemo(() => {
+    const q = psdSearch.trim().toLowerCase();
     return templates.filter((t) => {
       if (sizeFilter !== 'ALL' && t.sizePresetId !== sizeFilter) return false;
       const cat = (t.categoryLabel || t.occasion).toUpperCase();
@@ -105,9 +107,13 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
       if (matchSlotCount && selectedPhotoIds.size > 0) {
         if (t.slots.length !== selectedPhotoIds.size) return false;
       }
+      if (q) {
+        const hay = `${t.name} ${t.occasion} ${cat} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [templates, sizeFilter, categoryFilter, matchSlotCount, selectedPhotoIds.size]);
+  }, [templates, sizeFilter, categoryFilter, psdSearch, matchSlotCount, selectedPhotoIds.size]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-zinc-950 lg:overflow-hidden">
@@ -344,7 +350,14 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
               <span className="text-zinc-500">PSDs loaded: {templates.length}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={psdSearch}
+                onChange={(e) => setPsdSearch(e.target.value)}
+                placeholder="Search PSDs by name or ceremony..."
+                className="w-44 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
               <label
                 className="flex cursor-pointer items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 text-[11px]"
                 title="Automatically filter PSD templates matching the number of selected photos"

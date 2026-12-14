@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Crop,
   FlipHorizontal2,
   ImagePlus,
+  Maximize2,
   Move,
+  RotateCcw,
   RotateCw,
   Trash2,
   ZoomIn,
@@ -67,6 +70,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
+  const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
+  const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
   const dragPanRef = useRef<{
     slotId: string;
     startX: number;
@@ -142,6 +147,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
       slotPxW,
       slotPxH,
     };
+    setIsPanningSlotId(slotId);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -156,6 +162,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
 
   const handlePointerUp = () => {
     dragPanRef.current = null;
+    setIsPanningSlotId(null);
   };
 
   const selectedSlotPlacement = selectedSlotId ? sheet.placements[selectedSlotId] : undefined;
@@ -325,9 +332,10 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             >
               {photo ? (
                 <img
-                  src={mediaUrl(photo.filePath)}
+                  src={mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400)}
                   alt={photo.fileName}
                   draggable={false}
+                  decoding="async"
                   style={imgStyle}
                   className="pointer-events-none absolute select-none"
                 />
@@ -384,6 +392,54 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             </div>
           );
         })}
+
+        {/* 2b. Visual Crop Ghost Overflow while dragging/cropping a photo */}
+        {(() => {
+          const activeCropId = isPanningSlotId || (cropGuideMode ? selectedSlotId : null);
+          if (!activeCropId || !template) return null;
+          const slot = template.slots.find((s) => s.id === activeCropId);
+          const placement = sheet.placements[activeCropId];
+          const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
+          if (!slot || !placement || !photo) return null;
+          const leftPct = (slot.x / template.widthPx) * 100;
+          const topPct = (slot.y / template.heightPx) * 100;
+          const widthPct = (slot.width / template.widthPx) * 100;
+          const heightPct = (slot.height / template.heightPx) * 100;
+          const slotPxW = (slot.width / template.widthPx) * canvasW;
+          const slotPxH = (slot.height / template.heightPx) * canvasH;
+          const coverScale = Math.max(slotPxW / photo.width, slotPxH / photo.height);
+          const finalScale = coverScale * Math.max(0.4, placement.zoom || 1);
+          const drawW = photo.width * finalScale;
+          const drawH = photo.height * finalScale;
+          const offsetX = (placement.panX || 0) * (slotPxW * 0.5);
+          const offsetY = (placement.panY || 0) * (slotPxH * 0.5);
+          return (
+            <div
+              style={{
+                left: `${leftPct}%`,
+                top: `${topPct}%`,
+                width: `${widthPct}%`,
+                height: `${heightPct}%`,
+              }}
+              className="pointer-events-none absolute z-10 overflow-visible"
+            >
+              <img
+                src={mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400)}
+                alt=""
+                style={{
+                  width: `${drawW}px`,
+                  height: `${drawH}px`,
+                  maxWidth: 'none',
+                  maxHeight: 'none',
+                  left: '50%',
+                  top: '50%',
+                  transform: `translate(calc(-50% + ${offsetX}px), calc(-50% + ${offsetY}px)) rotate(${placement.rotation || 0}deg) scale(${placement.flipH ? -1 : 1}, ${placement.flipV ? -1 : 1})`,
+                }}
+                className="absolute opacity-25 ring-1 ring-amber-400/70 select-none"
+              />
+            </div>
+          );
+        })()}
 
         {/* 3. Template Overlay Decor & Borders */}
         {template.overlayLayerPath && (
@@ -449,40 +505,78 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         )}
       </div>
 
-      {/* Floating Quick-Edit Pill for Selected Filled Frame */}
+      {/* Floating Quick-Edit & Crop Bar for Selected Filled Frame */}
       {selectedSlotId && selectedSlotHasPhoto && selectedSlotPlacement && (
-        <div className="absolute bottom-2.5 left-1/2 z-20 flex max-w-[95%] -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-2xl backdrop-blur-md">
+        <div className="absolute bottom-2.5 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border border-zinc-700/90 bg-zinc-900/95 px-3 py-1.5 text-[11px] shadow-2xl backdrop-blur-md">
           <button
             type="button"
             onClick={() => onPickPhotoForSlot(selectedSlotId)}
-            className="rounded-full px-2.5 py-1 font-semibold text-amber-300 transition hover:bg-amber-500/15"
+            className="rounded-full px-2 py-0.5 font-semibold text-amber-300 transition hover:bg-amber-500/15"
           >
             Change Photo
           </button>
           <span className="h-3.5 w-px bg-zinc-700" />
           <button
             type="button"
-            onClick={() =>
-              onUpdatePlacement(selectedSlotId, {
-                zoom: Math.max(0.5, Number(((selectedSlotPlacement.zoom || 1) - 0.15).toFixed(2))),
-              })
-            }
-            className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800"
-            title="Zoom Out"
+            onClick={() => setCropGuideMode((v) => !v)}
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+              cropGuideMode
+                ? 'bg-amber-500 text-zinc-950'
+                : 'text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title="Show full photo crop bounds while adjusting"
           >
-            <ZoomOut className="h-3.5 w-3.5" />
+            <Crop className="h-3 w-3" />
+            Crop
+          </button>
+          <div className="flex items-center gap-1 px-1">
+            <ZoomOut className="h-3 w-3 text-zinc-400" />
+            <input
+              type="range"
+              min={0.4}
+              max={3.5}
+              step={0.02}
+              value={selectedSlotPlacement.zoom || 1}
+              onChange={(e) =>
+                onUpdatePlacement(selectedSlotId, { zoom: Number(e.target.value) })
+              }
+              title="Smooth Crop Zoom"
+              className="h-1 w-20 cursor-pointer accent-amber-500 sm:w-24"
+            />
+            <ZoomIn className="h-3 w-3 text-zinc-400" />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const slot = template?.slots.find((s) => s.id === selectedSlotId);
+              const photo = selectedSlotPlacement.photoId
+                ? photoMap.get(selectedSlotPlacement.photoId)
+                : undefined;
+              if (slot && photo && canvasW > 0 && template) {
+                const slotPxW = (slot.width / template.widthPx) * canvasW;
+                const slotPxH = (slot.height / template.heightPx) * canvasH;
+                const coverS = Math.max(slotPxW / photo.width, slotPxH / photo.height);
+                const containS = Math.min(slotPxW / photo.width, slotPxH / photo.height);
+                const fitZoom = Number(Math.max(0.4, containS / Math.max(0.001, coverS)).toFixed(2));
+                onUpdatePlacement(selectedSlotId, { zoom: fitZoom, panX: 0, panY: 0 });
+              }
+            }}
+            className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+            title="Fit whole photo inside frame"
+          >
+            <Maximize2 className="h-3 w-3" />
+            Fit
           </button>
           <button
             type="button"
             onClick={() =>
-              onUpdatePlacement(selectedSlotId, {
-                zoom: Math.min(4, Number(((selectedSlotPlacement.zoom || 1) + 0.15).toFixed(2))),
-              })
+              onUpdatePlacement(selectedSlotId, { zoom: 1, panX: 0, panY: 0, rotation: 0 })
             }
-            className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800"
-            title="Zoom In"
+            className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+            title="Reset crop to default fill"
           >
-            <ZoomIn className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3 w-3" />
+            Fill
           </button>
           <button
             type="button"

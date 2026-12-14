@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -30,7 +30,12 @@ import {
   Wand2,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
-import { autoGenerateSheets, createEmptyPlacements, fillTemplateWithPhotos } from '../shared/autoFill';
+import {
+  autoGenerateSheets,
+  cloneTemplateTextOverlays,
+  createEmptyPlacements,
+  fillTemplateWithPhotos,
+} from '../shared/autoFill';
 import { DEFAULT_ADJUSTMENTS } from '../shared/presets';
 import {
   AlbumProject,
@@ -75,6 +80,7 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState<'canvas' | 'templates' | 'edit' | 'photos'>('canvas');
   const [templateOccasionFilter, setTemplateOccasionFilter] = useState<string>('All');
   const [templateSourceFilter, setTemplateSourceFilter] = useState<'all' | 'market-psd' | 'builtin'>('all');
+  const [templateSearch, setTemplateSearch] = useState<string>('');
   const [photoOccasionFilter, setPhotoOccasionFilter] = useState<string>('All');
   const [showUnusedOnly, setShowUnusedOnly] = useState(false);
   const [importPhotoOccasion, setImportPhotoOccasion] = useState<OccasionCategory>('Wedding');
@@ -114,23 +120,57 @@ export default function App() {
     [templates]
   );
 
+  const activeProjectRef = useRef<AlbumProject | null>(null);
+  activeProjectRef.current = activeProject;
+  const saveTimerRef = useRef<number | null>(null);
+  const historyArmedRef = useRef<boolean>(true);
+  const historyResetTimerRef = useRef<number | null>(null);
+
   const persistProject = useCallback(
-    async (next: AlbumProject, recordHistory = true) => {
-      if (recordHistory && activeProject && activeProject.id === next.id) {
-        setHistoryPast((prev) => [...prev.slice(-29), activeProject]);
-        setHistoryFuture([]);
+    async (next: AlbumProject, recordHistory = true, immediate = false) => {
+      const current = activeProjectRef.current;
+      if (recordHistory && current && current.id === next.id) {
+        if (historyArmedRef.current) {
+          setHistoryPast((prev) => [...prev.slice(-29), current]);
+          setHistoryFuture([]);
+          historyArmedRef.current = false;
+        }
+        if (historyResetTimerRef.current) window.clearTimeout(historyResetTimerRef.current);
+        historyResetTimerRef.current = window.setTimeout(() => {
+          historyArmedRef.current = true;
+        }, 500);
       }
+      activeProjectRef.current = next;
       setActiveProject(next);
-      const saved = await albumApi.saveProject(next);
-      setProjects((prev) => {
-        const idx = prev.findIndex((p) => p.id === saved.id);
-        if (idx === -1) return [saved, ...prev];
-        const copy = [...prev];
-        copy[idx] = saved;
-        return copy;
-      });
+
+      const flushSave = async (projToSave: AlbumProject) => {
+        const saved = await albumApi.saveProject(projToSave);
+        setProjects((prev) => {
+          const idx = prev.findIndex((p) => p.id === saved.id);
+          if (idx === -1) return [saved, ...prev];
+          const copy = [...prev];
+          copy[idx] = saved;
+          return copy;
+        });
+      };
+
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+
+      if (immediate) {
+        await flushSave(next);
+      } else {
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          if (activeProjectRef.current) {
+            void flushSave(activeProjectRef.current);
+          }
+        }, 420);
+      }
     },
-    [activeProject]
+    []
   );
 
   const handleUndo = useCallback(async () => {
@@ -286,11 +326,12 @@ export default function App() {
 
   const updateSheet = useCallback(
     async (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => {
-      if (!activeProject) return;
-      const nextSheets = activeProject.sheets.map((s) => (s.id === sheetId ? updater(s) : s));
-      await persistProject({ ...activeProject, sheets: nextSheets });
+      const current = activeProjectRef.current;
+      if (!current) return;
+      const nextSheets = current.sheets.map((s) => (s.id === sheetId ? updater(s) : s));
+      await persistProject({ ...current, sheets: nextSheets });
     },
-    [activeProject, persistProject]
+    [persistProject]
   );
 
   const handleApplyTemplateToCurrentSheet = async (tpl: AlbumTemplate) => {
@@ -309,7 +350,7 @@ export default function App() {
         occasion: tpl.occasion,
         templateId: tpl.id,
         placements,
-        textOverlays: [],
+        textOverlays: cloneTemplateTextOverlays(tpl),
       };
       await persistProject({ ...activeProject, sheets: [newSheet] });
       setActiveSheetId(newSheet.id);
@@ -337,6 +378,7 @@ export default function App() {
       ...s,
       templateId: tpl.id,
       placements: nextPlacements,
+      textOverlays: cloneTemplateTextOverlays(tpl),
     }));
     setSelectedSlotId(tpl.slots[0]?.id || null);
     notify(`Applied template "${tpl.name}"`);
@@ -357,7 +399,7 @@ export default function App() {
       occasion: tpl.occasion,
       templateId: tpl.id,
       placements,
-      textOverlays: [],
+      textOverlays: cloneTemplateTextOverlays(tpl),
     };
     await persistProject({
       ...activeProject,
@@ -750,12 +792,17 @@ export default function App() {
 
   // Filtered lists
   const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
     return templates.filter((t) => {
       if (templateOccasionFilter !== 'All' && t.occasion !== templateOccasionFilter) return false;
       if (templateSourceFilter !== 'all' && t.source !== templateSourceFilter) return false;
+      if (q) {
+        const hay = `${t.name} ${t.occasion} ${t.categoryLabel || ''} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [templates, templateOccasionFilter, templateSourceFilter]);
+  }, [templates, templateOccasionFilter, templateSourceFilter, templateSearch]);
 
   const filteredPhotos = useMemo(() => {
     if (!activeProject) return [];
@@ -858,7 +905,7 @@ export default function App() {
           <button
             type="button"
             onClick={async () => {
-              await persistProject(activeProject, false);
+              await persistProject(activeProject, false, true);
               notify('Project saved.');
             }}
             className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 sm:px-2.5"
@@ -1156,6 +1203,13 @@ export default function App() {
                     Scan Folder
                   </button>
                 </div>
+                <input
+                  type="search"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Search templates & PSDs..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+                />
                 <div className="flex gap-1.5">
                   <select
                     value={templateOccasionFilter}

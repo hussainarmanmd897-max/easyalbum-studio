@@ -49,6 +49,7 @@ export async function importPhotoFile(
     .slice(0, 16);
 
   const thumbPath = path.join(thumbDir, `${hash}.jpg`);
+  const previewPath = path.join(thumbDir, `${hash}_ed.jpg`);
 
   const image = sharp(filePath, { failOn: 'none' }).rotate();
   const meta = await image.metadata();
@@ -57,9 +58,18 @@ export async function importPhotoFile(
 
   if (!fs.existsSync(thumbPath)) {
     await image
+      .clone()
       .resize(420, 420, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 82 })
       .toFile(thumbPath);
+  }
+
+  if (!fs.existsSync(previewPath)) {
+    await image
+      .clone()
+      .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 86 })
+      .toFile(previewPath);
   }
 
   return {
@@ -71,5 +81,6 @@ export async function importPhotoFile(
     height,
     orientation: getOrientation(width, height),
     thumbnailPath: thumbPath,
+    previewPath,
   };
 }

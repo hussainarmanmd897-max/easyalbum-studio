@@ -78,6 +78,8 @@ export interface AlbumTemplate {
   overlayLayerPath?: string;
   /** Optional per-slot static layer rendering for complex interleaved market PSDs */
   backgroundColor?: string;
+  /** Editable text layers extracted from imported PSD */
+  textLayers?: TextOverlay[];
   slots: TemplateSlot[];
   createdAt: string;
 }
@@ -124,6 +126,8 @@ export interface PhotoItem {
   height: number;
   orientation: 'landscape' | 'portrait' | 'square';
   thumbnailPath: string;
+  /** Screen-resolution (~1400px) cached JPEG for instant 60 FPS canvas editing */
+  previewPath?: string;
 }
 
 export type ColorPreset =
@@ -186,6 +190,8 @@ export interface TextOverlay {
   align: 'left' | 'center' | 'right';
   bold: boolean;
   italic: boolean;
+  /** Original PSD layer path if extracted from an imported Market PSD */
+  psdLayerPath?: number[];
 }
 
 export interface SheetColorGrade {

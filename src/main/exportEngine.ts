@@ -836,6 +836,25 @@ export async function exportSheetToPsd(
       });
     }
 
+    // Hide original extracted PSD text layers (we re-render sheet.textOverlays so user edits take effect)
+    if (template.textLayers && template.textLayers.length > 0 && psd.children) {
+      const getByPath = (children: Layer[], p: number[]): Layer | undefined => {
+        let curList: Layer[] | undefined = children;
+        let found: Layer | undefined;
+        for (const idx of p) {
+          if (!curList || idx < 0 || idx >= curList.length) return undefined;
+          found = curList[idx];
+          curList = found.children;
+        }
+        return found;
+      };
+      for (const tl of template.textLayers) {
+        if (!tl.psdLayerPath) continue;
+        const orig = getByPath(psd.children, tl.psdLayerPath);
+        if (orig) orig.hidden = true;
+      }
+    }
+
     // Add Custom Text Overlays if any
     if (sheet.textOverlays && sheet.textOverlays.length > 0) {
       const textCanvas = createCanvas(targetW, targetH);

@@ -19,6 +19,7 @@ import {
   ParsedPsdInspection,
   ParsedPsdLayerInfo,
   TemplateSlot,
+  TextOverlay,
 } from '../shared/types';
 import { getTemplatesDir } from './paths';
 
@@ -653,6 +654,59 @@ export async function importMarketPsdTemplate(
     }
   });
 
+  // Extract editable Photoshop text layers so users can change PSD text inside EasyAlbum
+  const extractedTextLayers: TextOverlay[] = [];
+  if (!compositeOnly) {
+    for (const node of flat) {
+      if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) continue;
+      if (node.isGroup || node.layer.hidden || !node.layer.text?.text) continue;
+      const rawText = node.layer.text.text.replace(/\r/g, ' ').trim();
+      if (!rawText) continue;
+      const bounds = getLayerBounds(node.layer);
+      const cx =
+        bounds.width > 0
+          ? Math.max(0.05, Math.min(0.95, (bounds.left + bounds.width / 2) / Math.max(1, psd.width)))
+          : 0.5;
+      const cy =
+        bounds.height > 0
+          ? Math.max(0.05, Math.min(0.95, (bounds.top + bounds.height / 2) / Math.max(1, psd.height)))
+          : 0.1;
+      const style = node.layer.text.style;
+      const fill = style?.fillColor as { r?: number; g?: number; b?: number } | undefined;
+      const hexColor =
+        fill && typeof fill.r === 'number' && typeof fill.g === 'number' && typeof fill.b === 'number'
+          ? '#' +
+            [fill.r, fill.g, fill.b]
+              .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
+              .join('')
+          : '#f5e1a4';
+      const refSize = Math.round(
+        ((style?.fontSize || 48) * 3600) / Math.max(1, psd.height)
+      );
+      extractedTextLayers.push({
+        id: `psdtxt-${extractedTextLayers.length + 1}`,
+        text: rawText,
+        x: cx,
+        y: cy,
+        fontSize: Math.max(28, Math.min(260, refSize)),
+        fontFamily: style?.font?.name?.toLowerCase().includes('script')
+          ? 'Brush Script MT'
+          : style?.font?.name?.toLowerCase().includes('arial') ||
+            style?.font?.name?.toLowerCase().includes('sans')
+          ? 'Arial'
+          : 'Georgia',
+        color: hexColor,
+        align: 'center',
+        bold: true,
+        italic: false,
+        psdLayerPath: node.path,
+      });
+      // Exclude original text from static background/overlay so user edits replace it cleanly
+      bgExclude.add(node.id);
+      overlayExclude.add(node.id);
+    }
+  }
+
   let bgCanvas: Canvas;
   let overlayCanvas: Canvas;
 
@@ -735,8 +789,9 @@ export async function importMarketPsdTemplate(
   if (psd.canvas) {
     pctx.drawImage(psd.canvas as unknown as Canvas, 0, 0, pw, ph);
   } else {
-    pctx.drawImage(bgCanvas, 0, 0, pw, ph);
-    pctx.drawImage(overlayCanvas, 0, 0, pw, ph);
+    // Render complete preview WITH sample photos included (low-RAM 720px pass)
+    const samplePreview = compositePsdToCanvas(psd, new Set(), 720);
+    pctx.drawImage(samplePreview, 0, 0, pw, ph);
   }
 
   // Subtle corner slot numbers only (never obscures the original PSD design!)
@@ -781,6 +836,7 @@ export async function importMarketPsdTemplate(
     previewPath,
     backgroundLayerPath: bgPath,
     overlayLayerPath: overlayPath,
+    textLayers: extractedTextLayers.length > 0 ? extractedTextLayers : undefined,
     slots,
     createdAt: new Date().toISOString(),
   };
@@ -1346,9 +1402,14 @@ export async function ensureBuiltinTemplates(): Promise<AlbumTemplate[]> {
   return loaded;
 }
 
+let ensuredBuiltinsForDir: string | null = null;
+
 export async function listAllTemplates(): Promise<AlbumTemplate[]> {
-  await ensureBuiltinTemplates();
   const templatesDir = getTemplatesDir();
+  if (ensuredBuiltinsForDir !== templatesDir) {
+    await ensureBuiltinTemplates();
+    ensuredBuiltinsForDir = templatesDir;
+  }
   if (!fs.existsSync(templatesDir)) return [];
 
   const dirs = fs.readdirSync(templatesDir, { withFileTypes: true }).filter((d) => d.isDirectory());

@@ -26,7 +26,7 @@ export function saveProject(project: AlbumProject): AlbumProject {
     updatedAt: new Date().toISOString(),
   };
   const filePath = path.join(getProjectsDir(), `${project.id}.json`);
-  fs.writeFileSync(filePath, JSON.stringify(updated, null, 2), 'utf-8');
+  fs.writeFileSync(filePath, JSON.stringify(updated), 'utf-8');
   return updated;
 }
 

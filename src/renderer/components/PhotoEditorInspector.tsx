@@ -770,12 +770,11 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   Market PSD Artwork Locked
                 </div>
                 <p className="text-[10px] text-zinc-500">
-                  Backgrounds, overlays, text, and decorative layers from the original PSD cannot be
-                  altered here. Click any frame on the sheet to swap or adjust photos.
+                  Backgrounds, frame shapes, and decorative overlays are locked to preserve the
+                  original PSD design. Text layers and photos remain editable below!
                 </p>
               </div>
             ) : (
-            <>
             <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-300">
@@ -825,12 +824,13 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 />
               </div>
             </div>
+            )}
 
-            {/* Wedding Text Badges */}
+            {/* Editable Text on PSD & Ceremony Badges (unlocked even on Market PSDs!) */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-300">
-                  Ceremony Badges &amp; Titles
+                  PSD Text &amp; Ceremony Titles
                 </span>
                 <button
                   type="button"
@@ -979,8 +979,6 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 </div>
               </div>
             ))}
-            </>
-            )}
           </div>
         )}
       </div>

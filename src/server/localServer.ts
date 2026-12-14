@@ -1,13 +1,16 @@
 import { spawn } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import sharp from 'sharp';
 import { pipeline } from 'stream/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { batchExportSheets } from '../main/exportEngine';
 import {
   detectPhotoshopExecutable,
   ensureAppDirs,
+  getThumbnailsDir,
   getUploadsDir,
   loadSettings,
   saveSettings,
@@ -78,18 +81,49 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
     const pathname = reqUrl.pathname;
 
-    // Serve local media files (thumbnails, photos, template PNGs)
+    // Serve local media files (thumbnails, photos, template PNGs) with ETag + fast screen resize cache
     if (pathname === '/media') {
-      const filePath = reqUrl.searchParams.get('path') || '';
+      let filePath = reqUrl.searchParams.get('path') || '';
+      const reqW = Number(reqUrl.searchParams.get('w') || 0);
       if (!filePath || !fs.existsSync(filePath)) {
         res.writeHead(404);
         res.end('File not found');
         return;
       }
+
       const ext = path.extname(filePath).toLowerCase();
+      if (reqW > 0 && reqW <= 1800 && /\.(jpe?g|png|webp|tiff?|bmp)$/i.test(ext)) {
+        const origStat = fs.statSync(filePath);
+        const cacheKey = crypto
+          .createHash('sha1')
+          .update(`${filePath}:${reqW}:${origStat.size}:${origStat.mtimeMs}`)
+          .digest('hex')
+          .slice(0, 16);
+        const cachePath = path.join(getThumbnailsDir(), `ed_${cacheKey}.jpg`);
+        if (!fs.existsSync(cachePath)) {
+          ensureAppDirs();
+          await sharp(filePath, { failOn: 'none' })
+            .rotate()
+            .resize(reqW, reqW, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 85 })
+            .toFile(cachePath);
+        }
+        filePath = cachePath;
+      }
+
+      const stat = fs.statSync(filePath);
+      const etag = `W/"${stat.size}-${Math.round(stat.mtimeMs)}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304);
+        res.end();
+        return;
+      }
+
+      const serveExt = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
-        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': 'public, max-age=3600',
+        'Content-Type': MIME_TYPES[serveExt] || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=86400',
+        ETag: etag,
       });
       fs.createReadStream(filePath).pipe(res);
       return;

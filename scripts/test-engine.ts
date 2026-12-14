@@ -113,6 +113,14 @@ async function main() {
         mask: { left: 1500, top: 300, right: 2100, bottom: 900, canvas: glowMask as unknown as HTMLCanvasElement },
       },
       { name: 'Gold Frame Overlay', left: 0, top: 0, canvas: decor as unknown as HTMLCanvasElement },
+      {
+        name: 'Shubh Vivah Title',
+        left: 1400,
+        top: 60,
+        right: 2200,
+        bottom: 140,
+        text: { text: 'Shubh Vivah', style: { fontSize: 64, fillColor: { r: 245, g: 225, b: 164 } } },
+      },
     ],
   };
 
@@ -146,7 +154,11 @@ async function main() {
     importedMarketTpl.previewPath && fs.existsSync(importedMarketTpl.previewPath),
     'Market PSD preview.png should exist'
   );
-  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category, screen+mask overlay & 2 clipping-mask slots.');
+  assert(
+    importedMarketTpl.textLayers && importedMarketTpl.textLayers.length === 1 && importedMarketTpl.textLayers[0].text === 'Shubh Vivah',
+    'Market PSD editable text layer should be extracted'
+  );
+  console.log('   OK: Batch Market PSD folder imported with 005 HALDI category, screen+mask overlay, extracted PSD text & 2 clipping-mask slots.');
 
   console.log('4) Generating sample wedding photos & running Auto-Design...');
   const photos = [];
