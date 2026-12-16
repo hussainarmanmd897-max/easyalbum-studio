@@ -33,10 +33,11 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   autoGenerateSheets,
   cloneTemplateTextOverlays,
+  computeInitialPanY,
   createEmptyPlacements,
   fillTemplateWithPhotos,
 } from '../shared/autoFill';
-import { DEFAULT_ADJUSTMENTS } from '../shared/presets';
+import { DEFAULT_ADJUSTMENTS, getOrientation } from '../shared/presets';
 import {
   AlbumProject,
   AlbumSheet,
@@ -461,8 +462,31 @@ export default function App() {
     notify(`Auto-designed ${generated.length} sheet(s) from ${photosToUse.length} photos!`);
   };
 
+  const handleSyncPhotoDimensions = useCallback(
+    (photoId: string, width: number, height: number) => {
+      const proj = activeProjectRef.current;
+      if (!proj || width <= 0 || height <= 0) return;
+      const orientation = getOrientation(width, height);
+      let changed = false;
+      const nextPhotos = proj.photos.map((p) => {
+        if (p.id === photoId && (p.width !== width || p.height !== height || p.orientation !== orientation)) {
+          changed = true;
+          return { ...p, width, height, orientation };
+        }
+        return p;
+      });
+      if (changed) {
+        void persistProject({ ...proj, photos: nextPhotos }, false);
+      }
+    },
+    [persistProject]
+  );
+
   const handleAssignPhotoToSlot = async (slotId: string, photoId: string) => {
     if (!activeSheet) return;
+    const photo = activeProject?.photos.find((p) => p.id === photoId);
+    const slot = activeTemplate?.slots.find((s) => s.id === slotId);
+    const initPanY = photo && slot ? computeInitialPanY(photo, slot) : 0;
     await updateSheet(activeSheet.id, (s) => ({
       ...s,
       placements: {
@@ -481,7 +505,7 @@ export default function App() {
           photoId,
           zoom: 1,
           panX: 0,
-          panY: 0,
+          panY: initPanY,
         },
       },
     }));
@@ -639,6 +663,8 @@ export default function App() {
       ? activeProject.photos
       : [...activeProject.photos, photo];
 
+    const slot = activeTemplate?.slots.find((s) => s.id === slotId);
+    const initPanY = slot ? computeInitialPanY(photo, slot) : 0;
     const updatedSheets = activeProject.sheets.map((s) => {
       if (s.id !== activeSheet.id) return s;
       return {
@@ -659,7 +685,7 @@ export default function App() {
             photoId: photo.id,
             zoom: 1,
             panX: 0,
-            panY: 0,
+            panY: initPanY,
           },
         },
       };
@@ -1536,6 +1562,7 @@ export default function App() {
                 onUpdatePlacement={handleUpdatePlacement}
                 onAssignPhotoToSlot={handleAssignPhotoToSlot}
                 onSwapSlots={handleSwapSlots}
+                onSyncPhotoDimensions={handleSyncPhotoDimensions}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center text-center text-zinc-500">

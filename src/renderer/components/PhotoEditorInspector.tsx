@@ -406,7 +406,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={0.5}
+                      min={0.2}
                       max={4}
                       step={0.05}
                       value={selectedPlacement.zoom}

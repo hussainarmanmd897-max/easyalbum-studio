@@ -53,8 +53,12 @@ export async function importPhotoFile(
 
   const image = sharp(filePath, { failOn: 'none' }).rotate();
   const meta = await image.metadata();
-  const width = meta.width || 1200;
-  const height = meta.height || 800;
+  // sharp().metadata() returns pre-EXIF dimensions even when .rotate() is chained; swap when EXIF rotated 90°/270°
+  const isExifSwapped = (meta.orientation || 0) >= 5 && (meta.orientation || 0) <= 8;
+  const rawW = meta.width || 1200;
+  const rawH = meta.height || 800;
+  const width = isExifSwapped ? rawH : rawW;
+  const height = isExifSwapped ? rawW : rawH;
 
   if (!fs.existsSync(thumbPath)) {
     await image

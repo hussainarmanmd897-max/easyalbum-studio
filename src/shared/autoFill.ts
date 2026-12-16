@@ -6,8 +6,24 @@ import {
   OccasionCategory,
   PhotoItem,
   SlotPlacement,
+  TemplateSlot,
   TextOverlay,
 } from './types';
+
+/**
+ * Computes a head-friendly default vertical pan when a tall portrait photo fills a wider/shorter slot.
+ */
+export function computeInitialPanY(
+  photo: Pick<PhotoItem, 'width' | 'height' | 'orientation'>,
+  slot: Pick<TemplateSlot, 'aspectRatio'>
+): number {
+  const photoRatio = photo.width / Math.max(1, photo.height);
+  if (photo.orientation === 'portrait' && photoRatio < slot.aspectRatio * 0.92) {
+    const maxPanY = Math.max(0, slot.aspectRatio / Math.max(0.1, photoRatio) - 1);
+    return Number(Math.min(maxPanY, maxPanY * 0.65).toFixed(2));
+  }
+  return 0;
+}
 
 export function cloneTemplateTextOverlays(template?: AlbumTemplate): TextOverlay[] {
   if (!template?.textLayers || template.textLayers.length === 0) return [];
@@ -67,12 +83,8 @@ export function fillTemplateWithPhotos(
     const chosen = remaining.splice(bestIdx, 1)[0];
     placements[slot.id].photoId = chosen.id;
 
-    // Upper-third portrait framing: when a tall portrait photo fills a wider/shorter slot,
-    // shift downward slightly (positive panY moves image down, keeping faces/heads framed cleanly).
-    const photoRatio = chosen.width / Math.max(1, chosen.height);
-    if (chosen.orientation === 'portrait' && photoRatio < slot.aspectRatio * 0.92) {
-      placements[slot.id].panY = 0.16;
-    }
+    // Upper-third portrait framing so heads stay cleanly framed inside wider slots
+    placements[slot.id].panY = computeInitialPanY(chosen, slot);
   }
 
   return placements;

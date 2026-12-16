@@ -203,6 +203,26 @@ async function main() {
     photos.push(item!);
   }
 
+  // Verify EXIF Orientation 6/8 portrait photos report post-rotation width/height & portrait orientation
+  const exifPortraitCanvas = createCanvas(1600, 1000);
+  exifPortraitCanvas.getContext('2d').fillStyle = '#0ea5e9';
+  exifPortraitCanvas.getContext('2d').fillRect(0, 0, 1600, 1000);
+  const exifJpgPath = path.join(tmpDir, 'exif_rotated_portrait.jpg');
+  await sharp(exifPortraitCanvas.toBuffer('image/png'))
+    .jpeg({ quality: 90 })
+    .withMetadata({ orientation: 6 })
+    .toFile(exifJpgPath);
+  const exifItem = await importPhotoFile(exifJpgPath, 'Wedding');
+  assert(exifItem, 'EXIF rotated photo import should succeed');
+  assert.strictEqual(exifItem!.width, 1000, 'EXIF rotated width must be post-rotation (1000)');
+  assert.strictEqual(exifItem!.height, 1600, 'EXIF rotated height must be post-rotation (1600)');
+  assert.strictEqual(exifItem!.orientation, 'portrait', 'EXIF rotated photo must detect as portrait');
+  const exifPreviewMeta = await sharp(exifItem!.previewPath!).metadata();
+  assert(
+    (exifPreviewMeta.width || 0) < (exifPreviewMeta.height || 0),
+    'EXIF rotated preview image must be physically portrait'
+  );
+
   const sheets = autoGenerateSheets({
     photos,
     templates: [importedMarketTpl, builtins[0]],

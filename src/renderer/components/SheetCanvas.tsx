@@ -33,6 +33,7 @@ interface SheetCanvasProps {
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
   onAssignPhotoToSlot: (slotId: string, photoId: string) => void;
   onSwapSlots: (slotA: string, slotB: string) => void;
+  onSyncPhotoDimensions?: (photoId: string, width: number, height: number) => void;
 }
 
 function buildCssFilter(adj: PhotoAdjustments): string {
@@ -66,12 +67,14 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   onUpdatePlacement,
   onAssignPhotoToSlot,
   onSwapSlots,
+  onSyncPhotoDimensions,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
   const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
+  const [naturalSizes, setNaturalSizes] = useState<Record<string, { w: number; h: number }>>({});
   const dragPanRef = useRef<{
     slotId: string;
     startX: number;
@@ -80,6 +83,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     initPanY: number;
     slotPxW: number;
     slotPxH: number;
+    maxPanX: number;
+    maxPanY: number;
   } | null>(null);
 
   useEffect(() => {
@@ -130,6 +135,12 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         .join(' ')
     : undefined;
 
+  const getOrientedPhotoSize = (photo: PhotoItem): { w: number; h: number } => {
+    const nat = naturalSizes[photo.id];
+    if (nat && nat.w > 0 && nat.h > 0) return nat;
+    return { w: Math.max(1, photo.width), h: Math.max(1, photo.height) };
+  };
+
   const handlePointerDown = (
     e: React.PointerEvent,
     slotId: string,
@@ -140,6 +151,21 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     e.stopPropagation();
     onSelectSlot(slotId);
     if (!placement?.photoId) return;
+    const photo = photoMap.get(placement.photoId);
+    let maxPanX = 1;
+    let maxPanY = 1;
+    if (photo) {
+      const { w: imgW, h: imgH } = getOrientedPhotoSize(photo);
+      const coverScale = Math.max(slotPxW / imgW, slotPxH / imgH);
+      const finalScale = coverScale * Math.max(0.15, placement.zoom || 1);
+      const drawW = imgW * finalScale;
+      const drawH = imgH * finalScale;
+      const rad = ((placement.rotation || 0) * Math.PI) / 180;
+      const effW = Math.abs(drawW * Math.cos(rad)) + Math.abs(drawH * Math.sin(rad));
+      const effH = Math.abs(drawW * Math.sin(rad)) + Math.abs(drawH * Math.cos(rad));
+      maxPanX = Math.max(1, (effW - slotPxW) / Math.max(1, slotPxW));
+      maxPanY = Math.max(1, (effH - slotPxH) / Math.max(1, slotPxH));
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragPanRef.current = {
       slotId,
@@ -149,6 +175,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
       initPanY: placement.panY || 0,
       slotPxW,
       slotPxH,
+      maxPanX,
+      maxPanY,
     };
     setIsPanningSlotId(slotId);
   };
@@ -158,8 +186,14 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     if (!state) return;
     const dx = e.clientX - state.startX;
     const dy = e.clientY - state.startY;
-    const panX = Math.max(-1, Math.min(1, state.initPanX + (dx / (state.slotPxW * 0.5))));
-    const panY = Math.max(-1, Math.min(1, state.initPanY + (dy / (state.slotPxH * 0.5))));
+    const panX = Math.max(
+      -state.maxPanX,
+      Math.min(state.maxPanX, state.initPanX + dx / (state.slotPxW * 0.5))
+    );
+    const panY = Math.max(
+      -state.maxPanY,
+      Math.min(state.maxPanY, state.initPanY + dy / (state.slotPxH * 0.5))
+    );
     onUpdatePlacement(state.slotId, { panX, panY });
   };
 
@@ -244,13 +278,14 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const cornerPx = !isMarketPsd && placement?.cornerRadius ? placement.cornerRadius * refScale : 0;
           const shadowPx = !isMarketPsd && placement?.shadowBlur ? placement.shadowBlur * refScale : 0;
 
-          // Calculate cover-fit image dimensions in px so panning/zooming matches exportEngine
+          // Calculate cover-fit image dimensions using true EXIF-oriented px so UI matches exportEngine 1:1
           let imgStyle: React.CSSProperties = {};
           if (photo && placement) {
-            const coverScale = Math.max(slotPxW / photo.width, slotPxH / photo.height);
-            const finalScale = coverScale * Math.max(0.4, placement.zoom || 1);
-            const drawW = photo.width * finalScale;
-            const drawH = photo.height * finalScale;
+            const { w: imgW, h: imgH } = getOrientedPhotoSize(photo);
+            const coverScale = Math.max(slotPxW / imgW, slotPxH / imgH);
+            const finalScale = coverScale * Math.max(0.15, placement.zoom || 1);
+            const drawW = imgW * finalScale;
+            const drawH = imgH * finalScale;
             const offsetX = (placement.panX || 0) * (slotPxW * 0.5);
             const offsetY = (placement.panY || 0) * (slotPxH * 0.5);
             imgStyle = {
@@ -301,7 +336,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 if (!placement?.photoId) return;
                 e.preventDefault();
                 const delta = e.deltaY < 0 ? 0.08 : -0.08;
-                const nextZoom = Math.max(0.5, Math.min(4, (placement.zoom || 1) + delta));
+                const nextZoom = Math.max(0.2, Math.min(4, (placement.zoom || 1) + delta));
                 onUpdatePlacement(slot.id, { zoom: Number(nextZoom.toFixed(2)) });
               }}
               draggable={!!photo}
@@ -339,6 +374,20 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   alt={photo.fileName}
                   draggable={false}
                   decoding="async"
+                  onLoad={(e) => {
+                    const nw = e.currentTarget.naturalWidth;
+                    const nh = e.currentTarget.naturalHeight;
+                    if (nw > 0 && nh > 0) {
+                      setNaturalSizes((prev) => {
+                        const cur = prev[photo.id];
+                        if (cur && cur.w === nw && cur.h === nh) return prev;
+                        return { ...prev, [photo.id]: { w: nw, h: nh } };
+                      });
+                      if ((nw < nh) !== (photo.width < photo.height) && onSyncPhotoDimensions) {
+                        onSyncPhotoDimensions(photo.id, photo.height, photo.width);
+                      }
+                    }
+                  }}
                   style={imgStyle}
                   className="pointer-events-none absolute select-none"
                 />
@@ -410,10 +459,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const heightPct = (slot.height / template.heightPx) * 100;
           const slotPxW = (slot.width / template.widthPx) * canvasW;
           const slotPxH = (slot.height / template.heightPx) * canvasH;
-          const coverScale = Math.max(slotPxW / photo.width, slotPxH / photo.height);
-          const finalScale = coverScale * Math.max(0.4, placement.zoom || 1);
-          const drawW = photo.width * finalScale;
-          const drawH = photo.height * finalScale;
+          const { w: imgW, h: imgH } = getOrientedPhotoSize(photo);
+          const coverScale = Math.max(slotPxW / imgW, slotPxH / imgH);
+          const finalScale = coverScale * Math.max(0.15, placement.zoom || 1);
+          const drawW = imgW * finalScale;
+          const drawH = imgH * finalScale;
           const offsetX = (placement.panX || 0) * (slotPxW * 0.5);
           const offsetY = (placement.panY || 0) * (slotPxH * 0.5);
           return (
@@ -573,7 +623,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             <ZoomOut className="h-3 w-3 text-zinc-400" />
             <input
               type="range"
-              min={0.4}
+              min={0.2}
               max={3.5}
               step={0.02}
               value={selectedSlotPlacement.zoom || 1}
@@ -595,9 +645,10 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
               if (slot && photo && canvasW > 0 && template) {
                 const slotPxW = (slot.width / template.widthPx) * canvasW;
                 const slotPxH = (slot.height / template.heightPx) * canvasH;
-                const coverS = Math.max(slotPxW / photo.width, slotPxH / photo.height);
-                const containS = Math.min(slotPxW / photo.width, slotPxH / photo.height);
-                const fitZoom = Number(Math.max(0.4, containS / Math.max(0.001, coverS)).toFixed(2));
+                const { w: imgW, h: imgH } = getOrientedPhotoSize(photo);
+                const coverS = Math.max(slotPxW / imgW, slotPxH / imgH);
+                const containS = Math.min(slotPxW / imgW, slotPxH / imgH);
+                const fitZoom = Number(Math.max(0.15, containS / Math.max(0.001, coverS)).toFixed(2));
                 onUpdatePlacement(selectedSlotId, { zoom: fitZoom, panX: 0, panY: 0 });
               }
             }}

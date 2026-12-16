@@ -224,7 +224,7 @@ async function renderPlacedPhotoCanvas(
 
   // Cover-fit base scale
   const coverScale = Math.max(w / img.width, h / img.height);
-  const finalScale = coverScale * Math.max(0.4, placement.zoom);
+  const finalScale = coverScale * Math.max(0.15, placement.zoom);
   const drawW = img.width * finalScale;
   const drawH = img.height * finalScale;
 
@@ -407,7 +407,7 @@ async function renderFullBleedPsdPhotoLayer(
   const img = await loadImage(orientedBuf);
 
   const coverScale = Math.max(sw / img.width, sh / img.height);
-  const finalScale = coverScale * Math.max(0.4, placement.zoom);
+  const finalScale = coverScale * Math.max(0.15, placement.zoom);
   const drawW = Math.max(1, Math.round(img.width * finalScale));
   const drawH = Math.max(1, Math.round(img.height * finalScale));
 
