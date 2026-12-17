@@ -298,6 +298,76 @@ const browserApi: DesktopApi = {
     });
     return res.ok;
   },
+  getAuthStatus: () => apiFetch('/api/auth/status'),
+  setupAdminPassword: async (password) => {
+    try {
+      await apiFetch('/api/auth/setup-admin', {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Setup failed' };
+    }
+  },
+  login: async (name, password) => {
+    try {
+      return await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ name, password }),
+      });
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Login failed' };
+    }
+  },
+  requestAccess: async (params) => {
+    try {
+      await apiFetch('/api/auth/request-access', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Request failed' };
+    }
+  },
+  logout: async () => {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  },
+  listAccessUsers: () => apiFetch('/api/auth/admin/users'),
+  createApprovedUser: (params) =>
+    apiFetch('/api/auth/admin/create-user', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+  setAccessUserStatus: (userId, status) =>
+    apiFetch('/api/auth/admin/user-status', {
+      method: 'POST',
+      body: JSON.stringify({ userId, status }),
+    }),
+  deleteAccessUser: (userId) =>
+    apiFetch('/api/auth/admin/delete-user', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+  changeAdminPassword: async (newPassword) => {
+    try {
+      await apiFetch('/api/auth/admin/password', {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to update password' };
+    }
+  },
+  setRequireLoginOnLocalhost: async (enabled) => {
+    const res = await apiFetch<{ requireOnLocalhost: boolean }>('/api/auth/admin/localhost-lock', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    });
+    return res.requireOnLocalhost;
+  },
   saveSheetAsTemplate: (params) =>
     apiFetch('/api/templates/save-from-sheet', {
       method: 'POST',

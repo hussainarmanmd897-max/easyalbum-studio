@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import {
   BookOpen,
   FolderOpen,
+  LogOut,
   Plus,
+  Shield,
   Sparkles,
   Trash2,
   Layers,
@@ -13,6 +15,7 @@ import { ALBUM_SIZE_PRESETS, createCustomPreset } from '../../shared/presets';
 import {
   AlbumProject,
   AlbumSizePreset,
+  AuthStatus,
   OCCASION_CATEGORIES,
   OccasionCategory,
 } from '../../shared/types';
@@ -28,6 +31,9 @@ interface ProjectDashboardProps {
   }) => void;
   onDeleteProject: (projectId: string) => void;
   onOpenManual?: () => void;
+  authStatus?: AuthStatus | null;
+  onOpenAccessControl?: () => void;
+  onLogout?: () => void;
 }
 
 export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
@@ -36,6 +42,9 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   onCreateProject,
   onDeleteProject,
   onOpenManual,
+  authStatus,
+  onOpenAccessControl,
+  onLogout,
 }) => {
   const [name, setName] = useState('Royal Wedding Album');
   const [clientName, setClientName] = useState('');
@@ -82,6 +91,22 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {authStatus?.role === 'admin' && onOpenAccessControl && (
+              <button
+                type="button"
+                onClick={onOpenAccessControl}
+                className="relative flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25"
+                title="Manage online passwords & approve/revoke visitors"
+              >
+                <Shield className="h-3.5 w-3.5 text-sky-400" />
+                Online Access
+                {authStatus.pendingCount > 0 && (
+                  <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    {authStatus.pendingCount} pending
+                  </span>
+                )}
+              </button>
+            )}
             {onOpenManual && (
               <button
                 type="button"
@@ -92,9 +117,22 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                 User Manual
               </button>
             )}
+            {authStatus?.authRequired && onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:text-red-300"
+                title={`Signed in as ${authStatus.userName || 'User'}`}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            )}
             <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
               <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              100% Offline Mode • 300 DPI JPEG &amp; Layered PSD Export
+              {authStatus?.isRemoteRequest
+                ? `Online Protected (${authStatus.userName || 'Approved'})`
+                : '100% Offline Mode • 300 DPI JPEG & Layered PSD Export'}
             </div>
           </div>
         </div>

@@ -13,6 +13,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { pathToFileURL } from 'url';
 import {
+  AccessUserStatus,
   AlbumProject,
   AlbumSheet,
   AlbumTemplate,
@@ -20,6 +21,16 @@ import {
   ExportRequest,
   OccasionCategory,
 } from '../shared/types';
+import {
+  createApprovedMember,
+  deleteMember,
+  getAuthSettingsSummary,
+  listAccessUsers,
+  setRequireLoginOnLocalhost,
+  setupInitialAdminPassword,
+  updateAdminPassword,
+  updateMemberStatus,
+} from './authStore';
 import {
   ensureAppDirs,
   loadSettings,
@@ -202,6 +213,36 @@ ipcMain.handle('templates:delete', async (_e, templateId: string) => {
 ipcMain.handle('fonts:list', () => registerAllCustomFonts());
 ipcMain.handle('fonts:install', (_e, filePaths: string[]) => installCustomFontFiles(filePaths));
 ipcMain.handle('fonts:delete', (_e, fileName: string) => deleteCustomFont(fileName));
+
+ipcMain.handle('auth:status', () => {
+  const summary = getAuthSettingsSummary();
+  return {
+    authRequired: false,
+    isRemoteRequest: false,
+    adminConfigured: summary.adminConfigured,
+    authenticated: true,
+    role: 'admin',
+    userName: 'Desktop Studio Owner',
+    pendingCount: summary.pendingCount,
+    requireOnLocalhost: summary.requireOnLocalhost,
+  };
+});
+ipcMain.handle('auth:setupAdmin', (_e, password: string) => setupInitialAdminPassword(password));
+ipcMain.handle('auth:login', () => ({ ok: true, role: 'admin', userName: 'Desktop Studio Owner' }));
+ipcMain.handle('auth:requestAccess', () => ({ ok: true }));
+ipcMain.handle('auth:logout', () => {});
+ipcMain.handle('auth:listUsers', () => listAccessUsers());
+ipcMain.handle('auth:createUser', (_e, params: { name: string; password: string; note?: string }) => {
+  const r = createApprovedMember(params);
+  if (!r.ok) throw new Error(r.error || 'Failed to create user');
+  return listAccessUsers();
+});
+ipcMain.handle('auth:setUserStatus', (_e, userId: string, status: AccessUserStatus) =>
+  updateMemberStatus(userId, status)
+);
+ipcMain.handle('auth:deleteUser', (_e, userId: string) => deleteMember(userId));
+ipcMain.handle('auth:changeAdminPassword', (_e, newPassword: string) => updateAdminPassword(newPassword));
+ipcMain.handle('auth:setLocalhostLock', (_e, enabled: boolean) => setRequireLoginOnLocalhost(enabled));
 
 ipcMain.handle(
   'templates:saveFromSheet',

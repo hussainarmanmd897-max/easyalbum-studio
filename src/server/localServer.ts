@@ -8,8 +8,22 @@ import { pipeline } from 'stream/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { batchExportSheets } from '../main/exportEngine';
 import {
+  createApprovedMember,
+  deleteMember,
+  getAuthSettingsSummary,
+  listAccessUsers,
+  loginWithCredentials,
+  setRequireLoginOnLocalhost,
+  setupInitialAdminPassword,
+  submitAccessRequest,
+  updateAdminPassword,
+  updateMemberStatus,
+  verifySessionToken,
+} from '../main/authStore';
+import {
   detectPhotoshopExecutable,
   ensureAppDirs,
+  getDataRoot,
   getThumbnailsDir,
   getUploadsDir,
   loadSettings,
@@ -39,6 +53,7 @@ import {
   saveSheetAsTemplate,
 } from '../main/psdEngine';
 import {
+  AccessUserStatus,
   AlbumTemplate,
   BatchPsdImportProgress,
   ExportProgressEvent,
@@ -88,6 +103,43 @@ async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
   return JSON.parse(buf.toString('utf-8')) as T;
 }
 
+const SESSION_COOKIE_NAME = 'easyalbum_session';
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function isRemoteNetworkRequest(req: http.IncomingMessage): boolean {
+  if (process.env.RENDER) return true;
+  if (req.headers['x-forwarded-for'] || req.headers['x-forwarded-host']) return true;
+  const rawHost = String(req.headers.host || '').split(':')[0].trim().toLowerCase();
+  const isLoopbackHost =
+    rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '::1' || rawHost === '[::1]';
+  if (!isLoopbackHost) return true;
+  const addr = String(req.socket.remoteAddress || '').toLowerCase();
+  const isLoopbackIp = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  return !isLoopbackIp;
+}
+
+function buildSessionCookie(token: string, maxAgeSec = 60 * 60 * 24 * 7): string {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+
+function isInsideDataRoot(targetPath: string): boolean {
+  const root = path.resolve(getDataRoot());
+  const resolved = path.resolve(targetPath);
+  return resolved === root || resolved.startsWith(`${root}${path.sep}`);
+}
+
 let latestExportProgress: ExportProgressEvent | null = null;
 let latestPsdImportProgress: BatchPsdImportProgress | null = null;
 
@@ -96,6 +148,134 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
     const pathname = reqUrl.pathname;
 
+    if (pathname === '/api/health' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    const remoteReq = isRemoteNetworkRequest(req);
+    const authSummary = getAuthSettingsSummary();
+    const authRequired = remoteReq || authSummary.requireOnLocalhost;
+    const cookies = parseCookies(req.headers.cookie);
+    const session = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+
+    // Public Auth Endpoints
+    if (pathname === '/api/auth/status' && req.method === 'GET') {
+      const effectiveRole: 'admin' | 'member' | null = authRequired
+        ? session?.role || null
+        : session?.role || 'admin';
+      const authenticated = authRequired ? !!session : true;
+      sendJson(res, 200, {
+        authRequired,
+        isRemoteRequest: remoteReq,
+        adminConfigured: authSummary.adminConfigured,
+        authenticated,
+        role: authenticated ? effectiveRole : null,
+        userName: authenticated ? session?.userName || 'Local Studio Owner' : null,
+        pendingCount: effectiveRole === 'admin' ? authSummary.pendingCount : 0,
+        requireOnLocalhost: authSummary.requireOnLocalhost,
+      });
+      return;
+    }
+
+    if (pathname === '/api/auth/setup-admin' && req.method === 'POST') {
+      const { password } = await readJsonBody<{ password: string }>(req);
+      const r = setupInitialAdminPassword(password);
+      if (!r.ok || !r.token) {
+        sendJson(res, 400, { error: r.error || 'Setup failed' });
+        return;
+      }
+      res.setHeader('Set-Cookie', buildSessionCookie(r.token));
+      sendJson(res, 200, { ok: true, role: 'admin', userName: 'Owner (Admin)' });
+      return;
+    }
+
+    if (pathname === '/api/auth/login' && req.method === 'POST') {
+      const { name, password } = await readJsonBody<{ name?: string; password: string }>(req);
+      const r = loginWithCredentials(name || '', password);
+      if (!r.ok || !r.token) {
+        sendJson(res, 401, { error: r.error || 'Unauthorized' });
+        return;
+      }
+      res.setHeader('Set-Cookie', buildSessionCookie(r.token));
+      sendJson(res, 200, { ok: true, role: r.role, userName: r.userName });
+      return;
+    }
+
+    if (pathname === '/api/auth/request-access' && req.method === 'POST') {
+      const body = await readJsonBody<{ name: string; password: string; note?: string }>(req);
+      const r = submitAccessRequest(body);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || 'Request failed' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, user: r.user });
+      return;
+    }
+
+    if (pathname === '/api/auth/logout' && req.method === 'POST') {
+      res.setHeader('Set-Cookie', buildSessionCookie('', 0));
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Protect ALL API, Upload, Download & Media routes whenever online or Auth enabled
+    const isProtectedPath = pathname.startsWith('/api/') || pathname === '/media';
+    if (isProtectedPath && authRequired && !session) {
+      sendJson(res, 401, { error: 'Authentication required. Sign in or request access from owner.' });
+      return;
+    }
+
+    // Admin Access Management Endpoints
+    const isAdminSession = !authRequired ? session?.role !== 'member' : session?.role === 'admin';
+    if (pathname.startsWith('/api/auth/admin/')) {
+      if (!isAdminSession) {
+        sendJson(res, 403, { error: 'Owner (Admin) privileges required.' });
+        return;
+      }
+      if (pathname === '/api/auth/admin/users' && req.method === 'GET') {
+        sendJson(res, 200, listAccessUsers());
+        return;
+      }
+      if (pathname === '/api/auth/admin/create-user' && req.method === 'POST') {
+        const body = await readJsonBody<{ name: string; password: string; note?: string }>(req);
+        const r = createApprovedMember(body);
+        if (!r.ok) {
+          sendJson(res, 400, { error: r.error || 'Failed to create user' });
+          return;
+        }
+        sendJson(res, 200, listAccessUsers());
+        return;
+      }
+      if (pathname === '/api/auth/admin/user-status' && req.method === 'POST') {
+        const { userId, status } = await readJsonBody<{ userId: string; status: AccessUserStatus }>(req);
+        sendJson(res, 200, updateMemberStatus(userId, status));
+        return;
+      }
+      if (pathname === '/api/auth/admin/delete-user' && req.method === 'POST') {
+        const { userId } = await readJsonBody<{ userId: string }>(req);
+        sendJson(res, 200, deleteMember(userId));
+        return;
+      }
+      if (pathname === '/api/auth/admin/password' && req.method === 'POST') {
+        const { newPassword } = await readJsonBody<{ newPassword: string }>(req);
+        const r = updateAdminPassword(newPassword);
+        if (!r.ok || !r.token) {
+          sendJson(res, 400, { error: r.error || 'Invalid password' });
+          return;
+        }
+        res.setHeader('Set-Cookie', buildSessionCookie(r.token));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (pathname === '/api/auth/admin/localhost-lock' && req.method === 'POST') {
+        const { enabled } = await readJsonBody<{ enabled: boolean }>(req);
+        const val = setRequireLoginOnLocalhost(enabled);
+        sendJson(res, 200, { requireOnLocalhost: val });
+        return;
+      }
+    }
+
     // Serve local media files (thumbnails, photos, template PNGs) with ETag + fast screen resize cache
     if (pathname === '/media') {
       let filePath = reqUrl.searchParams.get('path') || '';
@@ -103,6 +283,11 @@ const server = http.createServer(async (req, res) => {
       if (!filePath || !fs.existsSync(filePath)) {
         res.writeHead(404);
         res.end('File not found');
+        return;
+      }
+      if (remoteReq && !isInsideDataRoot(filePath)) {
+        res.writeHead(403);
+        res.end('Forbidden');
         return;
       }
 
@@ -150,6 +335,11 @@ const server = http.createServer(async (req, res) => {
       if (!filePath || !fs.existsSync(filePath)) {
         res.writeHead(404);
         res.end('Exported file not found');
+        return;
+      }
+      if (remoteReq && !isInsideDataRoot(filePath)) {
+        res.writeHead(403);
+        res.end('Forbidden');
         return;
       }
       const fileName = path.basename(filePath);
@@ -362,7 +552,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Shell / Photoshop actions
+    // Shell / Photoshop actions (localhost desktop only; blocked on remote connections)
+    if (pathname === '/api/shell/open' || pathname.startsWith('/api/photoshop/')) {
+      if (remoteReq) {
+        sendJson(res, 403, { ok: false, error: 'Local OS & Photoshop bridge is disabled in remote online mode.' });
+        return;
+      }
+    }
     if (pathname === '/api/shell/open' && req.method === 'POST') {
       const { targetPath } = await readJsonBody<{ targetPath: string }>(req);
       if (fs.existsSync(targetPath)) {

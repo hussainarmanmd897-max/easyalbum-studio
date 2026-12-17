@@ -21,10 +21,12 @@ import {
   ImagePlus,
   Layers,
   LayoutTemplate,
+  LogOut,
   Plus,
   Redo2,
   Save,
   Settings,
+  Shield,
   Sliders,
   Sparkles,
   Trash2,
@@ -46,6 +48,7 @@ import {
   AlbumSheet,
   AlbumSizePreset,
   AlbumTemplate,
+  AuthStatus,
   ColorPreset,
   CustomFontItem,
   OCCASION_CATEGORIES,
@@ -55,7 +58,9 @@ import {
   SlotPlacement,
   TextOverlay,
 } from '../shared/types';
+import { AccessControlModal } from './components/AccessControlModal';
 import { AiCorrectionModal } from './components/AiCorrectionModal';
+import { AuthGateScreen } from './components/AuthGateScreen';
 import { EasyAlbumBrowser } from './components/EasyAlbumBrowser';
 import { ExportModal } from './components/ExportModal';
 import { MarketPsdModal } from './components/MarketPsdModal';
@@ -108,6 +113,8 @@ export default function App() {
   const [isManualOpen, setIsManualOpen] = useState<boolean>(
     () => typeof window !== 'undefined' && window.localStorage.getItem('easyalbum_hide_manual') !== '1'
   );
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isPsMenuOpen, setIsPsMenuOpen] = useState(false);
   const [pickerSlotId, setPickerSlotId] = useState<string | null>(null);
   const [copiedAdjustments, setCopiedAdjustments] = useState<PhotoAdjustments | null>(null);
@@ -121,15 +128,41 @@ export default function App() {
     }, 3500);
   }, []);
 
-  useEffect(() => {
-    Promise.all([albumApi.listProjects(), albumApi.listTemplates(), albumApi.listFonts()]).then(
-      ([projList, tplList, fontList]) => {
-        setProjects(projList);
-        setTemplates(tplList);
-        setCustomFonts(fontList);
-      }
-    );
+  const loadStudioData = useCallback(async () => {
+    const [projList, tplList, fontList] = await Promise.all([
+      albumApi.listProjects(),
+      albumApi.listTemplates(),
+      albumApi.listFonts(),
+    ]);
+    setProjects(projList);
+    setTemplates(tplList);
+    setCustomFonts(fontList);
   }, []);
+
+  const refreshAuthAndData = useCallback(async () => {
+    const st = await albumApi.getAuthStatus();
+    setAuthStatus(st);
+    if (!st.authRequired || st.authenticated) {
+      await loadStudioData();
+    } else {
+      setProjects([]);
+      setTemplates([]);
+      setActiveProject(null);
+    }
+  }, [loadStudioData]);
+
+  useEffect(() => {
+    void refreshAuthAndData();
+  }, [refreshAuthAndData]);
+
+  // Periodically check pending online access requests when signed in as Admin
+  useEffect(() => {
+    if (!authStatus?.authenticated || authStatus.role !== 'admin') return;
+    const timer = window.setInterval(() => {
+      albumApi.getAuthStatus().then((st) => setAuthStatus(st)).catch(() => {});
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [authStatus?.authenticated, authStatus?.role]);
 
   useEffect(() => {
     let styleEl = document.getElementById('easyalbum-custom-fonts') as HTMLStyleElement | null;
@@ -1030,6 +1063,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeProject, activeSheet, activeSheetIndex, selectedSlotId, handleUndo, handleRedo, notify]);
 
+  if (!authStatus) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-zinc-950 text-xs text-zinc-400">
+        Loading EasyAlbum Studio...
+      </div>
+    );
+  }
+
+  if (authStatus.authRequired && !authStatus.authenticated) {
+    return (
+      <AuthGateScreen
+        authStatus={authStatus}
+        onAuthenticated={() => {
+          void refreshAuthAndData();
+        }}
+      />
+    );
+  }
+
   if (!activeProject) {
     return (
       <>
@@ -1039,7 +1091,19 @@ export default function App() {
           onCreateProject={handleCreateProject}
           onDeleteProject={handleDeleteProject}
           onOpenManual={() => setIsManualOpen(true)}
+          authStatus={authStatus}
+          onOpenAccessControl={() => setIsAccessModalOpen(true)}
+          onLogout={() => {
+            void albumApi.logout().then(() => refreshAuthAndData());
+          }}
         />
+        {isAccessModalOpen && (
+          <AccessControlModal
+            authStatus={authStatus}
+            onRefreshStatus={() => void refreshAuthAndData()}
+            onClose={() => setIsAccessModalOpen(false)}
+          />
+        )}
         {isManualOpen && <UserManualModal onClose={() => setIsManualOpen(false)} />}
       </>
     );
@@ -1263,6 +1327,22 @@ export default function App() {
             <Grid className="h-4 w-4" />
           </button>
 
+          {authStatus.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setIsAccessModalOpen(true)}
+              className="relative rounded-lg border border-sky-500/40 bg-sky-500/15 p-1.5 text-sky-300 transition hover:bg-sky-500/25"
+              title="Online Access & Passwords"
+            >
+              <Shield className="h-4 w-4" />
+              {authStatus.pendingCount > 0 && (
+                <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
+                  {authStatus.pendingCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setIsManualOpen(true)}
@@ -1280,6 +1360,17 @@ export default function App() {
           >
             <Settings className="h-4 w-4" />
           </button>
+
+          {authStatus.authRequired && (
+            <button
+              type="button"
+              onClick={() => void albumApi.logout().then(() => refreshAuthAndData())}
+              className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-300 transition hover:text-red-300"
+              title={`Sign Out (${authStatus.userName || 'User'})`}
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -2146,6 +2237,14 @@ export default function App() {
             );
           }}
           onClose={() => setIsRetouchOpen(false)}
+        />
+      )}
+
+      {isAccessModalOpen && (
+        <AccessControlModal
+          authStatus={authStatus}
+          onRefreshStatus={() => void refreshAuthAndData()}
+          onClose={() => setIsAccessModalOpen(false)}
         />
       )}
 

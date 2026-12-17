@@ -310,3 +310,26 @@ export interface AppSettings {
   defaultExportDir: string;
   defaultDpi: number;
 }
+
+export type AccessUserStatus = 'pending' | 'active' | 'rejected' | 'revoked';
+
+export interface AccessUserPublic {
+  id: string;
+  name: string;
+  role: 'admin' | 'member';
+  status: AccessUserStatus;
+  note?: string;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface AuthStatus {
+  authRequired: boolean;
+  isRemoteRequest: boolean;
+  adminConfigured: boolean;
+  authenticated: boolean;
+  role: 'admin' | 'member' | null;
+  userName: string | null;
+  pendingCount: number;
+  requireOnLocalhost: boolean;
+}

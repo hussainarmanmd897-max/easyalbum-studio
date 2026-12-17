@@ -1,9 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
+  AccessUserPublic,
+  AccessUserStatus,
   AlbumProject,
   AlbumSheet,
   AlbumTemplate,
   AppSettings,
+  AuthStatus,
   BatchPsdImportProgress,
   CustomFontItem,
   ExportProgressEvent,
@@ -41,6 +44,17 @@ export interface DesktopApi {
   listFonts: () => Promise<CustomFontItem[]>;
   installFonts: (filePaths: string[]) => Promise<CustomFontItem[]>;
   deleteFont: (fileName: string) => Promise<boolean>;
+  getAuthStatus: () => Promise<AuthStatus>;
+  setupAdminPassword: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  login: (name: string, password: string) => Promise<{ ok: boolean; role?: 'admin' | 'member'; userName?: string; error?: string }>;
+  requestAccess: (params: { name: string; password: string; note?: string }) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  listAccessUsers: () => Promise<AccessUserPublic[]>;
+  createApprovedUser: (params: { name: string; password: string; note?: string }) => Promise<AccessUserPublic[]>;
+  setAccessUserStatus: (userId: string, status: AccessUserStatus) => Promise<AccessUserPublic[]>;
+  deleteAccessUser: (userId: string) => Promise<AccessUserPublic[]>;
+  changeAdminPassword: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  setRequireLoginOnLocalhost: (enabled: boolean) => Promise<boolean>;
   saveSheetAsTemplate: (params: {
     sheet: AlbumSheet;
     baseTemplate: AlbumTemplate;
@@ -97,6 +111,17 @@ const api: DesktopApi = {
   listFonts: () => ipcRenderer.invoke('fonts:list'),
   installFonts: (filePaths) => ipcRenderer.invoke('fonts:install', filePaths),
   deleteFont: (fileName) => ipcRenderer.invoke('fonts:delete', fileName),
+  getAuthStatus: () => ipcRenderer.invoke('auth:status'),
+  setupAdminPassword: (password) => ipcRenderer.invoke('auth:setupAdmin', password),
+  login: (name, password) => ipcRenderer.invoke('auth:login', name, password),
+  requestAccess: (params) => ipcRenderer.invoke('auth:requestAccess', params),
+  logout: () => ipcRenderer.invoke('auth:logout'),
+  listAccessUsers: () => ipcRenderer.invoke('auth:listUsers'),
+  createApprovedUser: (params) => ipcRenderer.invoke('auth:createUser', params),
+  setAccessUserStatus: (userId, status) => ipcRenderer.invoke('auth:setUserStatus', userId, status),
+  deleteAccessUser: (userId) => ipcRenderer.invoke('auth:deleteUser', userId),
+  changeAdminPassword: (newPassword) => ipcRenderer.invoke('auth:changeAdminPassword', newPassword),
+  setRequireLoginOnLocalhost: (enabled) => ipcRenderer.invoke('auth:setLocalhostLock', enabled),
   saveSheetAsTemplate: (params) => ipcRenderer.invoke('templates:saveFromSheet', params),
   listProjects: () => ipcRenderer.invoke('projects:list'),
   saveProject: (project) => ipcRenderer.invoke('projects:save', project),
