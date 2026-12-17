@@ -16,10 +16,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { applySpotHealsToImageData } from '../../shared/spotHeal';
 import {
   AlbumProject,
   AlbumSheet,
   AlbumTemplate,
+  CustomFontItem,
   PhotoAdjustments,
   PhotoItem,
   SlotPlacement,
@@ -33,6 +35,7 @@ interface SheetCanvasProps {
   template: AlbumTemplate | undefined;
   selectedSlotId: string | null;
   selectedTextId?: string | null;
+  customFonts?: CustomFontItem[];
   showGuides: boolean;
   onSelectSlot: (slotId: string | null) => void;
   onSelectText?: (textId: string | null) => void;
@@ -72,6 +75,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   template,
   selectedSlotId,
   selectedTextId,
+  customFonts = [],
   showGuides,
   onSelectSlot,
   onSelectText,
@@ -93,6 +97,60 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
   const [eyedropperTextId, setEyedropperTextId] = useState<string | null>(null);
   const [naturalSizes, setNaturalSizes] = useState<Record<string, { w: number; h: number }>>({});
+  const [healedUrls, setHealedUrls] = useState<Record<string, string>>({});
+
+  const photoMap = useMemo(
+    () => new Map<string, PhotoItem>(project.photos.map((p) => [p.id, p])),
+    [project.photos]
+  );
+
+  // Render live healed preview data URLs for any placed photo that has pimple/spot heal points
+  const spotHealSig = useMemo(
+    () =>
+      Object.entries(sheet.placements)
+        .filter(([, pl]) => pl?.photoId && pl.spotHeals && pl.spotHeals.length > 0)
+        .map(([sid, pl]) => `${sid}:${pl.photoId}:${JSON.stringify(pl.spotHeals)}`)
+        .join('|'),
+    [sheet.placements]
+  );
+
+  useEffect(() => {
+    if (!spotHealSig) return;
+    let cancelled = false;
+    const entries = Object.entries(sheet.placements).filter(
+      ([, pl]) => pl?.photoId && pl.spotHeals && pl.spotHeals.length > 0
+    );
+    for (const [sid, pl] of entries) {
+      const photo = pl.photoId ? photoMap.get(pl.photoId) : undefined;
+      if (!photo) continue;
+      const cacheKey = `${sid}:${pl.photoId}:${JSON.stringify(pl.spotHeals)}`;
+      if (healedUrls[cacheKey]) continue;
+
+      const im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.onload = () => {
+        if (cancelled) return;
+        const w = im.naturalWidth || im.width;
+        const h = im.naturalHeight || im.height;
+        if (!w || !h) return;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(im, 0, 0, w, h);
+        const imgData = ctx.getImageData(0, 0, w, h);
+        applySpotHealsToImageData(imgData.data, w, h, pl.spotHeals);
+        ctx.putImageData(imgData, 0, 0);
+        const url = c.toDataURL('image/jpeg', 0.9);
+        setHealedUrls((prev) => ({ ...prev, [cacheKey]: url }));
+      };
+      im.src = mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [spotHealSig, photoMap]);
   const dragTextRef = useRef<{
     textId: string;
     mode: 'move' | 'resize';
@@ -129,11 +187,6 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  const photoMap = useMemo(
-    () => new Map<string, PhotoItem>(project.photos.map((p) => [p.id, p])),
-    [project.photos]
-  );
 
   // Preserve native orientation & exact aspect ratio of Market PSDs (portrait Instagram, square, spread, etc.)
   const useTemplateDims = template?.source === 'market-psd' && template.widthPx > 0 && template.heightPx > 0;
@@ -474,7 +527,13 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             >
               {photo ? (
                 <img
-                  src={mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400)}
+                  src={
+                    (placement?.spotHeals?.length &&
+                      healedUrls[
+                        `${slot.id}:${placement.photoId}:${JSON.stringify(placement.spotHeals)}`
+                      ]) ||
+                    mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400)
+                  }
                   alt={photo.fileName}
                   draggable={false}
                   decoding="async"
@@ -1002,6 +1061,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             <option value="Times New Roman">Roman</option>
             <option value="Arial">Clean Sans</option>
             <option value="Brush Script MT">Script</option>
+            {customFonts.map((f) => (
+              <option key={f.fileName} value={f.family}>
+                {f.family}
+              </option>
+            ))}
           </select>
           <input
             type="number"

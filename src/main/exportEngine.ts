@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { createCanvas, loadImage, Canvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage, Canvas, Image } from '@napi-rs/canvas';
 import { readPsd, writePsdBuffer, Layer, Psd } from 'ag-psd';
 import sharp from 'sharp';
+import { applySpotHealsToImageData } from '../shared/spotHeal';
 import {
   AlbumProject,
   AlbumSheet,
@@ -17,6 +18,7 @@ import {
   TemplateSlot,
 } from '../shared/types';
 import { createProofingPdf, createZipArchive } from './bundleExport';
+import { registerAllCustomFonts } from './fontEngine';
 import { initAgPsdCanvas } from './psdEngine';
 
 function applyAdjustmentsToPixels(
@@ -191,6 +193,37 @@ function applySkinSmoothBlend(
 }
 
 /**
+ * Loads an original camera photo with EXIF auto-rotation, optional autoColor/sharpen,
+ * and high-res pixel spot/pimple healing when placement.spotHeals is populated.
+ */
+async function loadOrientedPhotoSource(
+  filePath: string,
+  placement: SlotPlacement
+): Promise<Image | Canvas> {
+  let pipeline = sharp(filePath, { failOn: 'none' }).rotate();
+  if (placement.adjustments.autoColor) {
+    pipeline = pipeline.normalise();
+  }
+  if ((placement.adjustments.sharpness || 0) > 0) {
+    const sigma = 0.6 + ((placement.adjustments.sharpness || 0) / 100) * 2.2;
+    pipeline = pipeline.sharpen({ sigma });
+  }
+  const orientedBuf = await pipeline.png({ compressionLevel: 1 }).toBuffer();
+  const img = await loadImage(orientedBuf);
+
+  if (placement.spotHeals && placement.spotHeals.length > 0) {
+    const healCanvas = createCanvas(img.width, img.height);
+    const hctx = healCanvas.getContext('2d');
+    hctx.drawImage(img, 0, 0);
+    const imgData = hctx.getImageData(0, 0, img.width, img.height);
+    applySpotHealsToImageData(imgData.data, img.width, img.height, placement.spotHeals);
+    hctx.putImageData(imgData, 0, 0);
+    return healCanvas;
+  }
+  return img;
+}
+
+/**
  * Renders a placed user photo fitted & cropped into exact slot dimensions (targetW x targetH).
  * Optionally applies an alpha mask PNG when rendering flattened JPEG.
  */
@@ -204,18 +237,7 @@ async function renderPlacedPhotoCanvas(
   const w = Math.max(1, Math.round(targetW));
   const h = Math.max(1, Math.round(targetH));
 
-  // Decode photo at 100% original camera resolution (auto-rotated via EXIF, never pre-downscaled!)
-  let pipeline = sharp(photo.filePath, { failOn: 'none' }).rotate();
-  if (placement.adjustments.autoColor) {
-    pipeline = pipeline.normalise();
-  }
-  if ((placement.adjustments.sharpness || 0) > 0) {
-    const sigma = 0.6 + ((placement.adjustments.sharpness || 0) / 100) * 2.2;
-    pipeline = pipeline.sharpen({ sigma });
-  }
-  const orientedBuf = await pipeline.png({ compressionLevel: 1 }).toBuffer();
-
-  const img = await loadImage(orientedBuf);
+  const img = await loadOrientedPhotoSource(photo.filePath, placement);
 
   const slotCanvas = createCanvas(w, h);
   const ctx = slotCanvas.getContext('2d');
@@ -307,6 +329,7 @@ async function drawTextOverlaysOnCanvas(
   skipUneditedPsdText = false
 ): Promise<void> {
   if (!sheet.textOverlays || sheet.textOverlays.length === 0) return;
+  registerAllCustomFonts();
   const ctx = canvas.getContext('2d');
   const scaleFactor = targetH / 3600; // Reference 12in @ 300DPI = 3600px
 
@@ -406,16 +429,7 @@ async function renderFullBleedPsdPhotoLayer(
   sh: number,
   placement: SlotPlacement
 ): Promise<{ canvas: Canvas; left: number; top: number }> {
-  let pipeline = sharp(photo.filePath, { failOn: 'none' }).rotate();
-  if (placement.adjustments.autoColor) {
-    pipeline = pipeline.normalise();
-  }
-  if ((placement.adjustments.sharpness || 0) > 0) {
-    const sigma = 0.6 + ((placement.adjustments.sharpness || 0) / 100) * 2.2;
-    pipeline = pipeline.sharpen({ sigma });
-  }
-  const orientedBuf = await pipeline.png({ compressionLevel: 1 }).toBuffer();
-  const img = await loadImage(orientedBuf);
+  const img = await loadOrientedPhotoSource(photo.filePath, placement);
 
   const coverScale = Math.max(sw / img.width, sh / img.height);
   const finalScale = coverScale * Math.max(0.15, placement.zoom);

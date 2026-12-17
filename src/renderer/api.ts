@@ -1,5 +1,5 @@
 import type { DesktopApi } from '../preload/preload';
-import type { ExportProgressEvent } from '../shared/types';
+import type { BatchPsdImportProgress, ExportProgressEvent } from '../shared/types';
 
 async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -187,6 +187,7 @@ async function uploadBrowserFiles(files: File[]): Promise<string[]> {
 }
 
 const progressListeners = new Set<(ev: ExportProgressEvent) => void>();
+const psdImportListeners = new Set<(ev: BatchPsdImportProgress) => void>();
 
 const browserApi: DesktopApi = {
   getSettings: () => apiFetch('/api/settings'),
@@ -251,15 +252,49 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  importMarketPsdFolder: (folderPath, defaultOccasion) =>
-    apiFetch('/api/templates/import-market-psd-folder', {
-      method: 'POST',
-      body: JSON.stringify({ folderPath, defaultOccasion }),
-    }),
+  importMarketPsdFolder: async (folderPath, defaultOccasion) => {
+    const timer = window.setInterval(async () => {
+      try {
+        const p = await apiFetch<BatchPsdImportProgress | null>('/api/templates/import-progress');
+        if (p) {
+          psdImportListeners.forEach((cb) => cb(p));
+        }
+      } catch {
+        // ignore polling error
+      }
+    }, 350);
+    try {
+      return await apiFetch('/api/templates/import-market-psd-folder', {
+        method: 'POST',
+        body: JSON.stringify({ folderPath, defaultOccasion }),
+      });
+    } finally {
+      window.clearInterval(timer);
+    }
+  },
+  onPsdImportProgress: (cb) => {
+    psdImportListeners.add(cb);
+    return () => {
+      psdImportListeners.delete(cb);
+    };
+  },
   deleteTemplate: async (templateId) => {
     const res = await apiFetch<{ ok: boolean }>('/api/templates/delete', {
       method: 'POST',
       body: JSON.stringify({ templateId }),
+    });
+    return res.ok;
+  },
+  listFonts: () => apiFetch('/api/fonts'),
+  installFonts: (filePaths) =>
+    apiFetch('/api/fonts/install', {
+      method: 'POST',
+      body: JSON.stringify({ filePaths }),
+    }),
+  deleteFont: async (fileName) => {
+    const res = await apiFetch<{ ok: boolean }>('/api/fonts/delete', {
+      method: 'POST',
+      body: JSON.stringify({ fileName }),
     });
     return res.ok;
   },

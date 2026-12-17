@@ -28,6 +28,10 @@ export function getUploadsDir(): string {
   return path.join(getDataRoot(), 'uploads');
 }
 
+export function getFontsDir(): string {
+  return path.join(getDataRoot(), 'fonts');
+}
+
 export function getDefaultExportsDir(): string {
   return path.join(os.homedir(), 'Documents', 'EasyAlbum Exports');
 }
@@ -43,11 +47,19 @@ export function ensureAppDirs(): void {
     getProjectsDir(),
     getThumbnailsDir(),
     getUploadsDir(),
-    getDefaultExportsDir(),
+    getFontsDir(),
   ]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
+  }
+  try {
+    const defOut = getDefaultExportsDir();
+    if (!fs.existsSync(defOut)) {
+      fs.mkdirSync(defOut, { recursive: true });
+    }
+  } catch {
+    // Non-fatal in headless / sandboxed test environments
   }
 }
 

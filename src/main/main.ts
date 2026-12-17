@@ -27,6 +27,11 @@ import {
   detectPhotoshopExecutable,
 } from './paths';
 import {
+  deleteCustomFont,
+  installCustomFontFiles,
+  registerAllCustomFonts,
+} from './fontEngine';
+import {
   collectImagesFromFolder,
   importPhotoFile,
 } from './photoEngine';
@@ -183,14 +188,20 @@ ipcMain.handle('templates:importMarketPsd', async (_e, params: ImportMarketPsdPa
 
 ipcMain.handle(
   'templates:importMarketPsdFolder',
-  async (_e, folderPath: string, defaultOccasion: OccasionCategory) => {
-    return batchImportMarketPsdFolder(folderPath, defaultOccasion);
+  async (event, folderPath: string, defaultOccasion: OccasionCategory) => {
+    return batchImportMarketPsdFolder(folderPath, defaultOccasion, (progress) => {
+      event.sender.send('templates:importProgress', progress);
+    });
   }
 );
 
 ipcMain.handle('templates:delete', async (_e, templateId: string) => {
   return deleteTemplateById(templateId);
 });
+
+ipcMain.handle('fonts:list', () => registerAllCustomFonts());
+ipcMain.handle('fonts:install', (_e, filePaths: string[]) => installCustomFontFiles(filePaths));
+ipcMain.handle('fonts:delete', (_e, fileName: string) => deleteCustomFont(fileName));
 
 ipcMain.handle(
   'templates:saveFromSheet',

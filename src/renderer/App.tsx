@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BookOpen,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -45,6 +46,7 @@ import {
   AlbumSizePreset,
   AlbumTemplate,
   ColorPreset,
+  CustomFontItem,
   OCCASION_CATEGORIES,
   OccasionCategory,
   PhotoAdjustments,
@@ -62,6 +64,8 @@ import { SaveTemplateModal } from './components/SaveTemplateModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SheetCanvas } from './components/SheetCanvas';
 import { SlotPhotoPickerModal } from './components/SlotPhotoPickerModal';
+import { SpotRetouchModal } from './components/SpotRetouchModal';
+import { UserManualModal } from './components/UserManualModal';
 import { albumApi } from './api';
 import { mediaUrl } from './media';
 
@@ -73,6 +77,7 @@ export default function App() {
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const [customFonts, setCustomFonts] = useState<CustomFontItem[]>([]);
 
   // Selections for EasyAlbum batch conversion
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
@@ -97,6 +102,10 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAiCorrectionOpen, setIsAiCorrectionOpen] = useState(false);
   const [isSaveTemplateOpen, setIsSaveTemplateOpen] = useState(false);
+  const [isRetouchOpen, setIsRetouchOpen] = useState(false);
+  const [isManualOpen, setIsManualOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.localStorage.getItem('easyalbum_hide_manual') !== '1'
+  );
   const [isPsMenuOpen, setIsPsMenuOpen] = useState(false);
   const [pickerSlotId, setPickerSlotId] = useState<string | null>(null);
   const [copiedAdjustments, setCopiedAdjustments] = useState<PhotoAdjustments | null>(null);
@@ -111,13 +120,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([albumApi.listProjects(), albumApi.listTemplates()]).then(
-      ([projList, tplList]) => {
+    Promise.all([albumApi.listProjects(), albumApi.listTemplates(), albumApi.listFonts()]).then(
+      ([projList, tplList, fontList]) => {
         setProjects(projList);
         setTemplates(tplList);
+        setCustomFonts(fontList);
       }
     );
   }, []);
+
+  useEffect(() => {
+    let styleEl = document.getElementById('easyalbum-custom-fonts') as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = 'easyalbum-custom-fonts';
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = customFonts
+      .map(
+        (f) =>
+          `@font-face { font-family: '${f.family.replace(/'/g, "\\'")}'; src: url('${mediaUrl(
+            f.filePath
+          )}') format('${f.format}'); font-display: swap; }`
+      )
+      .join('\n');
+  }, [customFonts]);
 
   const templatesById = useMemo(
     () => new Map<string, AlbumTemplate>(templates.map((t) => [t.id, t])),
@@ -693,10 +720,32 @@ export default function App() {
     notify(`Removed ${deletable.length} PSD template(s).`);
   };
 
+  const handleUploadCustomFonts = async () => {
+    const files = await albumApi.pickFiles({
+      title: 'Select Studio Font Files (.ttf, .otf, .woff2)',
+      filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff', 'woff2'] }],
+      multi: true,
+    });
+    if (!files || files.length === 0) return;
+    const updated = await albumApi.installFonts(files);
+    setCustomFonts(updated);
+    notify(`Installed ${files.length} custom studio font(s). Now selectable for text!`);
+  };
+
+  const handleDeleteCustomFont = async (fileName: string) => {
+    if (await albumApi.deleteFont(fileName)) {
+      setCustomFonts((prev) => prev.filter((f) => f.fileName !== fileName));
+      notify(`Removed custom font.`);
+    }
+  };
+
   const handleImportPsdFolder = async () => {
     const folder = await albumApi.pickFolder('Select Folder Containing Market PSD Templates');
     if (!folder) return;
-    notify('Uploading & scanning Market PSDs for photo frames...');
+    notify('Scanning folder for Market PSDs...');
+    const unsub = albumApi.onPsdImportProgress((p) => {
+      setStatusBanner(`Importing PSD ${p.current}/${p.total}: ${p.fileName}...`);
+    });
     try {
       const res = await albumApi.importMarketPsdFolder(folder, importPhotoOccasion);
       if (res.imported.length > 0) {
@@ -709,10 +758,12 @@ export default function App() {
         res.imported.length > 0
           ? `Imported ${res.imported.length} Market PSD template(s)!` +
               (res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : '')
-          : `No usable Market PSDs found (${res.skipped[0]?.reason || 'no slots detected'}). Try "Import Single Market PSD" to pick layers manually.`
+          : `No new usable Market PSDs found (${res.skipped[0]?.reason || 'no slots detected'}).`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to scan PSD folder.');
+    } finally {
+      unsub();
     }
   };
 
@@ -977,12 +1028,16 @@ export default function App() {
 
   if (!activeProject) {
     return (
-      <ProjectDashboard
-        projects={projects}
-        onOpenProject={handleOpenProject}
-        onCreateProject={handleCreateProject}
-        onDeleteProject={handleDeleteProject}
-      />
+      <>
+        <ProjectDashboard
+          projects={projects}
+          onOpenProject={handleOpenProject}
+          onCreateProject={handleCreateProject}
+          onDeleteProject={handleDeleteProject}
+          onOpenManual={() => setIsManualOpen(true)}
+        />
+        {isManualOpen && <UserManualModal onClose={() => setIsManualOpen(false)} />}
+      </>
     );
   }
 
@@ -1202,6 +1257,15 @@ export default function App() {
             title="Toggle center fold & safe margin guides"
           >
             <Grid className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsManualOpen(true)}
+            className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-amber-300 transition hover:bg-zinc-700"
+            title="User Manual & Guide"
+          >
+            <BookOpen className="h-4 w-4" />
           </button>
 
           <button
@@ -1681,6 +1745,7 @@ export default function App() {
                 template={activeTemplate}
                 selectedSlotId={selectedSlotId}
                 selectedTextId={selectedTextId}
+                customFonts={customFonts}
                 showGuides={showGuides}
                 onSelectSlot={(id) => {
                   setSelectedSlotId(id);
@@ -1737,6 +1802,12 @@ export default function App() {
             setSelectedTextId(id);
             if (id) setSelectedSlotId(null);
           }}
+          onOpenSpotRetouch={() => {
+            if (selectedSlotId && selectedPhoto) setIsRetouchOpen(true);
+          }}
+          customFonts={customFonts}
+          onUploadCustomFonts={() => void handleUploadCustomFonts()}
+          onDeleteCustomFont={(fn) => void handleDeleteCustomFont(fn)}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           isDesignLocked={activeTemplate?.source === 'market-psd'}
@@ -2031,6 +2102,29 @@ export default function App() {
         }}
         onClose={() => setPickerSlotId(null)}
       />
+
+      {isRetouchOpen && selectedSlotId && selectedPhoto && selectedPlacement && (
+        <SpotRetouchModal
+          photo={selectedPhoto}
+          initialSpots={selectedPlacement.spotHeals || []}
+          initialSkinSmooth={selectedPlacement.adjustments.skinSmooth || 'none'}
+          onSave={(spots, skinSmooth) => {
+            void handleUpdatePlacement(selectedSlotId, {
+              spotHeals: spots,
+              adjustments: { ...selectedPlacement.adjustments, skinSmooth },
+            });
+            setIsRetouchOpen(false);
+            notify(
+              spots.length > 0
+                ? `Applied ${spots.length} blemish heal(s) & skin smooth (${skinSmooth}).`
+                : `Updated skin smooth (${skinSmooth}).`
+            );
+          }}
+          onClose={() => setIsRetouchOpen(false)}
+        />
+      )}
+
+      {isManualOpen && <UserManualModal onClose={() => setIsManualOpen(false)} />}
     </div>
   );
 }

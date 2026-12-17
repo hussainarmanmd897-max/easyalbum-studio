@@ -15,6 +15,11 @@ import {
   loadSettings,
   saveSettings,
 } from '../main/paths';
+import {
+  deleteCustomFont,
+  installCustomFontFiles,
+  registerAllCustomFonts,
+} from '../main/fontEngine';
 import { collectImagesFromFolder, importPhotoFile } from '../main/photoEngine';
 import { deleteProject, listProjects, saveProject } from '../main/projectStore';
 import {
@@ -33,7 +38,12 @@ import {
   listAllTemplates,
   saveSheetAsTemplate,
 } from '../main/psdEngine';
-import { AlbumTemplate, ExportProgressEvent, OccasionCategory } from '../shared/types';
+import {
+  AlbumTemplate,
+  BatchPsdImportProgress,
+  ExportProgressEvent,
+  OccasionCategory,
+} from '../shared/types';
 
 const PORT = Number(process.env.PORT || 5173);
 const HOST = process.env.HOST || undefined;
@@ -50,6 +60,10 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
 };
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
@@ -75,6 +89,7 @@ async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
 }
 
 let latestExportProgress: ExportProgressEvent | null = null;
+let latestPsdImportProgress: BatchPsdImportProgress | null = null;
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -260,17 +275,52 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, await importMarketPsdTemplate(body));
       return;
     }
+    if (pathname === '/api/templates/import-progress' && req.method === 'GET') {
+      sendJson(res, 200, latestPsdImportProgress);
+      return;
+    }
     if (pathname === '/api/templates/import-market-psd-folder' && req.method === 'POST') {
       const { folderPath, defaultOccasion } = await readJsonBody<{
         folderPath: string;
         defaultOccasion?: OccasionCategory;
       }>(req);
-      sendJson(res, 200, await batchImportMarketPsdFolder(folderPath, defaultOccasion));
+      latestPsdImportProgress = null;
+      try {
+        const resBatch = await batchImportMarketPsdFolder(folderPath, defaultOccasion, (p) => {
+          latestPsdImportProgress = p;
+        });
+        sendJson(res, 200, resBatch);
+      } finally {
+        latestPsdImportProgress = null;
+        // Clean up temporary browser upload folder after PSDs are copied to templates/<id>/source.psd
+        const uploadsRoot = path.resolve(getUploadsDir());
+        const resolvedFolder = path.resolve(folderPath);
+        if (
+          resolvedFolder.startsWith(`${uploadsRoot}${path.sep}`) &&
+          fs.existsSync(resolvedFolder)
+        ) {
+          fs.rmSync(resolvedFolder, { recursive: true, force: true });
+        }
+      }
       return;
     }
     if (pathname === '/api/templates/delete' && req.method === 'POST') {
       const { templateId } = await readJsonBody<{ templateId: string }>(req);
       sendJson(res, 200, { ok: deleteTemplateById(templateId) });
+      return;
+    }
+    if (pathname === '/api/fonts' && req.method === 'GET') {
+      sendJson(res, 200, registerAllCustomFonts());
+      return;
+    }
+    if (pathname === '/api/fonts/install' && req.method === 'POST') {
+      const { filePaths } = await readJsonBody<{ filePaths: string[] }>(req);
+      sendJson(res, 200, installCustomFontFiles(filePaths || []));
+      return;
+    }
+    if (pathname === '/api/fonts/delete' && req.method === 'POST') {
+      const { fileName } = await readJsonBody<{ fileName: string }>(req);
+      sendJson(res, 200, { ok: deleteCustomFont(fileName) });
       return;
     }
     if (pathname === '/api/templates/save-from-sheet' && req.method === 'POST') {

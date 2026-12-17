@@ -82,6 +82,8 @@ export interface AlbumTemplate {
   textLayers?: TextOverlay[];
   /** Sync version so existing Market PSDs auto-extract text layers cleanly */
   textLayersSynced?: number;
+  /** Original source PSD size in bytes (for duplicate-free batch folder scanning) */
+  sourceFileSize?: number;
   slots: TemplateSlot[];
   createdAt: string;
 }
@@ -162,6 +164,21 @@ export interface PhotoAdjustments {
   autoColor?: boolean;
 }
 
+export interface SpotHealPoint {
+  /** Normalized photo coordinate (0..1 of oriented image width/height) */
+  x: number;
+  y: number;
+  /** Normalized brush radius relative to min(width, height) (e.g. 0.012) */
+  radius: number;
+}
+
+export interface CustomFontItem {
+  family: string;
+  fileName: string;
+  filePath: string;
+  format: 'truetype' | 'opentype' | 'woff' | 'woff2';
+}
+
 export interface SlotPlacement {
   slotId: string;
   photoId: string | null;
@@ -177,6 +194,8 @@ export interface SlotPlacement {
   cornerRadius?: number; // px at 300 DPI reference (0..300)
   shadowBlur?: number; // 0..60
   opacity?: number; // 0.1..1
+  /** Optional blemish / pimple removal spots mapped to oriented photo pixels */
+  spotHeals?: SpotHealPoint[];
   adjustments: PhotoAdjustments;
 }
 
@@ -278,6 +297,12 @@ export interface ExportProgressEvent {
   total: number;
   sheetTitle: string;
   stage: 'rendering' | 'writing-jpeg' | 'writing-psd' | 'done';
+}
+
+export interface BatchPsdImportProgress {
+  current: number;
+  total: number;
+  fileName: string;
 }
 
 export interface AppSettings {

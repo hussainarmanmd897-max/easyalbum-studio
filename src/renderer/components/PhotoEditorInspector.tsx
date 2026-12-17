@@ -18,6 +18,7 @@ import { DEFAULT_ADJUSTMENTS } from '../../shared/presets';
 import {
   AlbumSheet,
   ColorPreset,
+  CustomFontItem,
   PhotoAdjustments,
   PhotoItem,
   SheetColorGrade,
@@ -119,6 +120,10 @@ interface PhotoEditorInspectorProps {
   onUpdateSheet: (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => void;
   onAddTextOverlay: (presetText?: string, patch?: Partial<TextOverlay>) => void;
   onSelectText?: (textId: string | null) => void;
+  onOpenSpotRetouch?: () => void;
+  customFonts?: CustomFontItem[];
+  onUploadCustomFonts?: () => void;
+  onDeleteCustomFont?: (fileName: string) => void;
   activeTab?: 'photo' | 'frame' | 'sheet';
   onTabChange?: (tab: 'photo' | 'frame' | 'sheet') => void;
   isDesignLocked?: boolean;
@@ -161,6 +166,10 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   onUpdateSheet,
   onAddTextOverlay,
   onSelectText,
+  onOpenSpotRetouch,
+  customFonts = [],
+  onUploadCustomFonts,
+  onDeleteCustomFont,
   activeTab: controlledTab,
   onTabChange,
   isDesignLocked = false,
@@ -321,6 +330,30 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       ))}
                     </div>
                   </div>
+                  {onOpenSpotRetouch && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={onOpenSpotRetouch}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 py-1.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/25"
+                      >
+                        <Eraser className="h-3.5 w-3.5 text-sky-400" />
+                        Pimple / Spot Remover
+                        {(selectedPlacement.spotHeals?.length || 0) > 0 &&
+                          ` (${selectedPlacement.spotHeals!.length})`}
+                      </button>
+                      {(selectedPlacement.spotHeals?.length || 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdatePlacement(selectedSlotId, { spotHeals: [] })}
+                          className="rounded-lg border border-zinc-700 px-2 py-1.5 text-[10px] text-zinc-400 hover:text-red-400"
+                          title="Clear healed spots"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Wedding LUT Presets */}
@@ -878,6 +911,44 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 <strong className="text-sky-300">Replace Baked</strong> to cover client names/dates
                 flattened inside a Market PSD.
               </p>
+              {onUploadCustomFonts && (
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold text-zinc-300">
+                      Studio Fonts ({customFonts.length} custom)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onUploadCustomFonts}
+                      className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      + Upload Font (.ttf/.otf)
+                    </button>
+                  </div>
+                  {customFonts.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {customFonts.map((f) => (
+                        <span
+                          key={f.fileName}
+                          className="inline-flex items-center gap-1 rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] text-zinc-200"
+                        >
+                          {f.family}
+                          {onDeleteCustomFont && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCustomFont(f.fileName)}
+                              className="text-zinc-400 hover:text-red-400"
+                              title={`Remove font ${f.family}`}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-1">
                 {BADGE_PRESETS.map((b) => (
                   <button
@@ -989,6 +1060,11 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     <option value="Times New Roman">Classic Roman</option>
                     <option value="Arial">Clean Sans</option>
                     <option value="Brush Script MT">Calligraphy Script</option>
+                    {customFonts.map((f) => (
+                      <option key={f.fileName} value={f.family}>
+                        {f.family} (Studio Font)
+                      </option>
+                    ))}
                   </select>
                   <input
                     type="number"

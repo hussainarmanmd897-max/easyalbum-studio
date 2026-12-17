@@ -4,6 +4,8 @@ import {
   AlbumSheet,
   AlbumTemplate,
   AppSettings,
+  BatchPsdImportProgress,
+  CustomFontItem,
   ExportProgressEvent,
   ExportRequest,
   ExportResultItem,
@@ -35,6 +37,10 @@ export interface DesktopApi {
     defaultOccasion?: OccasionCategory
   ) => Promise<{ imported: AlbumTemplate[]; skipped: Array<{ file: string; reason: string }> }>;
   deleteTemplate: (templateId: string) => Promise<boolean>;
+  onPsdImportProgress: (cb: (ev: BatchPsdImportProgress) => void) => () => void;
+  listFonts: () => Promise<CustomFontItem[]>;
+  installFonts: (filePaths: string[]) => Promise<CustomFontItem[]>;
+  deleteFont: (fileName: string) => Promise<boolean>;
   saveSheetAsTemplate: (params: {
     sheet: AlbumSheet;
     baseTemplate: AlbumTemplate;
@@ -83,6 +89,14 @@ const api: DesktopApi = {
   importMarketPsdFolder: (folderPath, defaultOccasion) =>
     ipcRenderer.invoke('templates:importMarketPsdFolder', folderPath, defaultOccasion),
   deleteTemplate: (templateId) => ipcRenderer.invoke('templates:delete', templateId),
+  onPsdImportProgress: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
+    ipcRenderer.on('templates:importProgress', listener);
+    return () => ipcRenderer.removeListener('templates:importProgress', listener);
+  },
+  listFonts: () => ipcRenderer.invoke('fonts:list'),
+  installFonts: (filePaths) => ipcRenderer.invoke('fonts:install', filePaths),
+  deleteFont: (fileName) => ipcRenderer.invoke('fonts:delete', fileName),
   saveSheetAsTemplate: (params) => ipcRenderer.invoke('templates:saveFromSheet', params),
   listProjects: () => ipcRenderer.invoke('projects:list'),
   saveProject: (project) => ipcRenderer.invoke('projects:save', project),

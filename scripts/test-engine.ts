@@ -6,10 +6,13 @@ import { readPsd, writePsdBuffer, Psd } from 'ag-psd';
 import sharp from 'sharp';
 import { autoGenerateSheets } from '../src/shared/autoFill';
 import { ALBUM_SIZE_PRESETS } from '../src/shared/presets';
+import { applySpotHealsToImageData } from '../src/shared/spotHeal';
 import { AlbumProject, AlbumTemplate } from '../src/shared/types';
+import { registerAllCustomFonts } from '../src/main/fontEngine';
 import { importPhotoFile } from '../src/main/photoEngine';
 import {
   batchImportMarketPsdFolder,
+  deleteTemplateById,
   ensureBuiltinTemplates,
   importMarketPsdTemplate,
   initAgPsdCanvas,
@@ -374,6 +377,33 @@ async function main() {
   assert(fs.existsSync(customTpl.psdFilePath), 'Saved template source.psd missing');
   assert.strictEqual(customTpl.slots.length, importedMarketTpl.slots.length);
   console.log('   OK: Saved sheet as reusable template.');
+
+  console.log('7) Verifying Pimple Spot Heal, Batch Deduplication, Safe Delete & Font Registry...');
+  const skinCanvas = createCanvas(100, 100);
+  const sctx = skinCanvas.getContext('2d');
+  sctx.fillStyle = '#e0ac8b';
+  sctx.fillRect(0, 0, 100, 100);
+  sctx.fillStyle = '#7f1d1d'; // dark red blemish in center
+  sctx.fillRect(46, 46, 8, 8);
+  const skinData = sctx.getImageData(0, 0, 100, 100);
+  applySpotHealsToImageData(skinData.data, 100, 100, [{ x: 0.5, y: 0.5, radius: 0.08 }]);
+  const centerIdx = (50 * 100 + 50) * 4;
+  assert(
+    skinData.data[centerIdx] > 190 && skinData.data[centerIdx + 1] > 140,
+    `Expected center pimple pixel to heal toward warm skin tone, got rgb(${skinData.data[centerIdx]},${skinData.data[centerIdx + 1]},${skinData.data[centerIdx + 2]})`
+  );
+
+  let progressEvents = 0;
+  const dupRes = await batchImportMarketPsdFolder(path.join(tmpDir, 'psd_pack'), 'Wedding', () => {
+    progressEvents++;
+  });
+  assert(progressEvents >= 1, 'Batch PSD scan must report progress');
+  assert.strictEqual(dupRes.imported.length, 0, 'Re-scanning identical PSD folder should skip duplicates');
+  assert.strictEqual(deleteTemplateById('../escape'), false, 'Path traversal delete must be rejected');
+  assert.strictEqual(deleteTemplateById(customTpl.id), true, 'Valid custom template deletion must succeed');
+  const installedFonts = registerAllCustomFonts();
+  assert(Array.isArray(installedFonts), 'Custom font registry should return array');
+  console.log('   OK: Spot Heal, Batch Deduplication, Safe Delete & Font Registry verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  BookOpen,
   FolderOpen,
   Plus,
   Sparkles,
@@ -26,6 +27,7 @@ interface ProjectDashboardProps {
     sizePreset: AlbumSizePreset;
   }) => void;
   onDeleteProject: (projectId: string) => void;
+  onOpenManual?: () => void;
 }
 
 export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
@@ -33,6 +35,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   onOpenProject,
   onCreateProject,
   onDeleteProject,
+  onOpenManual,
 }) => {
   const [name, setName] = useState('Royal Wedding Album');
   const [clientName, setClientName] = useState('');
@@ -78,9 +81,21 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            100% Offline Mode • 300 DPI JPEG &amp; Layered PSD Export
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenManual && (
+              <button
+                type="button"
+                onClick={onOpenManual}
+                className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+                User Manual
+              </button>
+            )}
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              100% Offline Mode • 300 DPI JPEG &amp; Layered PSD Export
+            </div>
           </div>
         </div>
 

@@ -15,6 +15,7 @@ import { ALBUM_SIZE_PRESETS, getOrientation, matchNearestSizePreset } from '../s
 import {
   AlbumSheet,
   AlbumTemplate,
+  BatchPsdImportProgress,
   OccasionCategory,
   ParsedPsdInspection,
   ParsedPsdLayerInfo,
@@ -963,6 +964,7 @@ export async function importMarketPsdTemplate(
     overlayLayerPath: overlayPath,
     textLayers: extractedTextLayers.length > 0 ? extractedTextLayers : undefined,
     textLayersSynced: 2,
+    sourceFileSize: stat.size,
     slots,
     createdAt: new Date().toISOString(),
   };
@@ -1610,13 +1612,19 @@ export async function listAllTemplates(): Promise<AlbumTemplate[]> {
 
   const dirs = fs.readdirSync(templatesDir, { withFileTypes: true }).filter((d) => d.isDirectory());
   const all: AlbumTemplate[] = [];
+  let legacySyncedThisCall = 0;
   for (const d of dirs) {
     const dirPath = path.join(templatesDir, d.name);
     const jsonPath = path.join(dirPath, 'template.json');
     if (fs.existsSync(jsonPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
-        all.push(await syncLegacyMarketTemplateText(parsed, dirPath));
+        if (parsed.source === 'market-psd' && parsed.textLayersSynced !== 2 && legacySyncedThisCall < 10) {
+          all.push(await syncLegacyMarketTemplateText(parsed, dirPath));
+          legacySyncedThisCall++;
+        } else {
+          all.push(parsed);
+        }
       } catch {
         // skip invalid
       }
@@ -1672,14 +1680,42 @@ function collectPsdFilesRecursive(dir: string): string[] {
 
 export async function batchImportMarketPsdFolder(
   folderPath: string,
-  defaultOccasion: OccasionCategory = 'Wedding'
+  defaultOccasion: OccasionCategory = 'Wedding',
+  onProgress?: (progress: BatchPsdImportProgress) => void
 ): Promise<{ imported: AlbumTemplate[]; skipped: Array<{ file: string; reason: string }> }> {
   const psdFiles = collectPsdFilesRecursive(folderPath);
   const imported: AlbumTemplate[] = [];
   const skipped: Array<{ file: string; reason: string }> = [];
 
-  for (const psdFile of psdFiles) {
+  // Build deduplication set from already-imported templates (skip re-scanning identical PSDs)
+  const existingSignatures = new Set<string>();
+  try {
+    const existingList = await listAllTemplates();
+    for (const t of existingList) {
+      if (t.source === 'market-psd' && t.sourceFileSize) {
+        existingSignatures.add(`${t.name.toLowerCase()}::${t.sourceFileSize}`);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  for (let idx = 0; idx < psdFiles.length; idx++) {
+    const psdFile = psdFiles[idx];
+    const baseName = path.basename(psdFile, '.psd');
+    onProgress?.({ current: idx + 1, total: psdFiles.length, fileName: path.basename(psdFile) });
+
     try {
+      const fStat = fs.statSync(psdFile);
+      const sig = `${baseName.toLowerCase()}::${fStat.size}`;
+      if (existingSignatures.has(sig)) {
+        skipped.push({
+          file: path.basename(psdFile),
+          reason: 'Already imported in template library',
+        });
+        continue;
+      }
+
       const info = await inspectMarketPsd(psdFile);
       if (info.detectedSlotLayerIds.length === 0) {
         skipped.push({
@@ -1697,18 +1733,27 @@ export async function batchImportMarketPsdFolder(
 
       const tpl = await importMarketPsdTemplate({
         sourcePsdPath: psdFile,
-        name: path.basename(psdFile, '.psd'),
+        name: baseName,
         occasion,
         categoryLabel,
         sizePresetId: info.suggestedSizePresetId,
         selectedSlotLayerIds: info.detectedSlotLayerIds,
       });
       imported.push(tpl);
+      existingSignatures.add(sig);
     } catch (err) {
       skipped.push({
         file: path.basename(psdFile),
         reason: err instanceof Error ? err.message : 'Failed to parse PSD',
       });
+    } finally {
+      // Explicitly clear cache & yield to Node event loop so importing 100+ PSDs never OOMs or freezes
+      lastParsedPsdCache = null;
+      await new Promise((r) => setImmediate(r));
+      const maybeGc = (globalThis as { gc?: () => void }).gc;
+      if (typeof maybeGc === 'function' && idx % 5 === 4) {
+        maybeGc();
+      }
     }
   }
 
