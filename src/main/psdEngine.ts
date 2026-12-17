@@ -119,6 +119,7 @@ interface FlatLayerNode {
   layer: Layer;
   depth: number;
   isGroup: boolean;
+  hiddenInTree: boolean;
   parentPath: number[];
   siblingIndex: number;
   siblings: Layer[];
@@ -127,7 +128,8 @@ interface FlatLayerNode {
 function flattenLayerTree(
   children: Layer[] | undefined,
   parentPath: number[] = [],
-  depth = 0
+  depth = 0,
+  parentHidden = false
 ): FlatLayerNode[] {
   if (!children) return [];
   const out: FlatLayerNode[] = [];
@@ -135,18 +137,20 @@ function flattenLayerTree(
     const layer = children[i];
     const currentPath = [...parentPath, i];
     const isGroup = Array.isArray(layer.children);
+    const hiddenInTree = parentHidden || !!layer.hidden;
     out.push({
       id: layerIdFromPath(currentPath),
       path: currentPath,
       layer,
       depth,
       isGroup,
+      hiddenInTree,
       parentPath,
       siblingIndex: i,
       siblings: children,
     });
     if (isGroup && layer.children) {
-      out.push(...flattenLayerTree(layer.children, currentPath, depth + 1));
+      out.push(...flattenLayerTree(layer.children, currentPath, depth + 1, hiddenInTree));
     }
   }
   return out;
@@ -492,6 +496,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
         layer: sib,
         depth: node.depth,
         isGroup: Array.isArray(sib.children),
+        hiddenInTree: node.hiddenInTree || !!sib.hidden,
         parentPath: node.parentPath,
         siblingIndex: j,
         siblings: node.siblings,
@@ -601,6 +606,130 @@ export interface ImportMarketPsdParams {
   selectedSlotLayerIds: string[];
 }
 
+async function extractPsdTextAndSplitExclusions(params: {
+  psd: Psd;
+  flat: FlatLayerNode[];
+  selectedSet: Set<string>;
+  demoClippedIds: Set<string>;
+  tplDir: string;
+  compositeOnly: boolean;
+}): Promise<{
+  bgExclude: Set<string>;
+  overlayExclude: Set<string>;
+  extractedTextLayers: TextOverlay[];
+}> {
+  const { psd, flat, selectedSet, demoClippedIds, tplDir, compositeOnly } = params;
+  const slotEntries: Array<{ idx: number; bounds: { left: number; top: number; width: number; height: number } }> = [];
+  flat.forEach((node, idx) => {
+    if (selectedSet.has(node.id)) {
+      slotEntries.push({ idx, bounds: getLayerBounds(node.layer) });
+    }
+  });
+
+  const minSlotIdx = slotEntries.length ? slotEntries[0].idx : flat.length;
+  const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
+  const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
+
+  const overlapsRect = (
+    a: { left: number; top: number; width: number; height: number },
+    b: { left: number; top: number; width: number; height: number }
+  ) =>
+    a.left < b.left + b.width &&
+    a.left + a.width > b.left &&
+    a.top < b.top + b.height &&
+    a.top + a.height > b.top;
+
+  flat.forEach((node, idx) => {
+    if (selectedSet.has(node.id) || demoClippedIds.has(node.id) || node.isGroup) return;
+    const lb = getLayerBounds(node.layer);
+    const sitsBelowASlot = slotEntries.some(
+      (s) => idx < s.idx && (lb.width === 0 || overlapsRect(lb, s.bounds))
+    );
+    if (sitsBelowASlot || idx <= minSlotIdx) {
+      overlayExclude.add(node.id);
+    } else {
+      bgExclude.add(node.id);
+    }
+  });
+
+  const extractedTextLayers: TextOverlay[] = [];
+  for (const node of flat) {
+    if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) continue;
+    if (node.isGroup || node.hiddenInTree || !node.layer.text?.text) continue;
+    const rawText = node.layer.text.text.replace(/\r\n?/g, '\n').trim();
+    if (!rawText) continue;
+    const bounds = getLayerBounds(node.layer);
+    const docW = Math.max(1, psd.width);
+    const docH = Math.max(1, psd.height);
+    const boxW = bounds.width > 0 ? bounds.width / docW : 0.4;
+    const boxH = bounds.height > 0 ? bounds.height / docH : 0.08;
+    const boxX = bounds.width > 0 ? bounds.left / docW : 0.3;
+    const boxY = bounds.height > 0 ? bounds.top / docH : 0.1;
+    const cx = Math.max(0.05, Math.min(0.95, boxX + boxW / 2));
+    const cy = Math.max(0.05, Math.min(0.95, boxY + boxH / 2));
+
+    const style = node.layer.text.style;
+    const fill = style?.fillColor as { r?: number; g?: number; b?: number } | undefined;
+    const hexColor =
+      fill && typeof fill.r === 'number' && typeof fill.g === 'number' && typeof fill.b === 'number'
+        ? '#' +
+          [fill.r, fill.g, fill.b]
+            .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
+            .join('')
+        : '#18181b';
+    const refSize = Math.round(((style?.fontSize || 36) * 3600) / docH);
+
+    let imageFile: string | undefined;
+    if (!compositeOnly && node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
+      const txtIdx = extractedTextLayers.length + 1;
+      const txtScale = Math.min(1800 / Math.max(1, bounds.width), 1);
+      const txtMasked =
+        getMaskedLayerCanvas(node.layer, txtScale) || (node.layer.canvas as unknown as Canvas);
+      const tw = Math.max(1, Math.round((bounds.width || node.layer.canvas.width) * txtScale));
+      const th = Math.max(1, Math.round((bounds.height || node.layer.canvas.height) * txtScale));
+      const tCanvas = createCanvas(tw, th);
+      tCanvas.getContext('2d').drawImage(txtMasked, 0, 0, tw, th);
+      const txtFileName = `txt-${txtIdx}.png`;
+      await canvasToSharp(tCanvas)
+        .png({ compressionLevel: 1 })
+        .toFile(path.join(tplDir, txtFileName));
+      imageFile = txtFileName;
+    }
+
+    extractedTextLayers.push({
+      id: `psdtxt-${extractedTextLayers.length + 1}`,
+      text: rawText,
+      originalText: rawText,
+      edited: false,
+      x: cx,
+      y: cy,
+      boxX,
+      boxY,
+      boxWidth: boxW,
+      boxHeight: boxH,
+      fontSize: Math.max(10, Math.min(260, refSize)),
+      fontFamily: style?.font?.name?.toLowerCase().includes('script')
+        ? 'Brush Script MT'
+        : style?.font?.name?.toLowerCase().includes('arial') ||
+          style?.font?.name?.toLowerCase().includes('sans')
+        ? 'Arial'
+        : 'Georgia',
+      color: hexColor,
+      align: rawText.includes('\n') ? 'left' : 'center',
+      bold: false,
+      italic: false,
+      psdLayerPath: node.path,
+      imageFile,
+    });
+    if (!compositeOnly) {
+      bgExclude.add(node.id);
+      overlayExclude.add(node.id);
+    }
+  }
+
+  return { bgExclude, overlayExclude, extractedTextLayers };
+}
+
 export async function importMarketPsdTemplate(
   params: ImportMarketPsdParams
 ): Promise<AlbumTemplate> {
@@ -669,120 +798,15 @@ export async function importMarketPsdTemplate(
     slotClippedMap.set(node.id, clippedPaths);
   }
 
-  // Smart Background vs Overlay split:
-  // Any layer that sits below an overlapping slot goes into background.png so it never covers that slot;
-  // layers above all slots they overlap (or above all slots) go into overlay.png!
-  const slotEntries: Array<{ idx: number; bounds: { left: number; top: number; width: number; height: number } }> = [];
-  flat.forEach((node, idx) => {
-    if (selectedSet.has(node.id)) {
-      slotEntries.push({ idx, bounds: getLayerBounds(node.layer) });
-    }
-  });
-
-  const minSlotIdx = slotEntries.length ? slotEntries[0].idx : flat.length;
-  const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
-  const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds]);
-
-  const overlapsRect = (
-    a: { left: number; top: number; width: number; height: number },
-    b: { left: number; top: number; width: number; height: number }
-  ) =>
-    a.left < b.left + b.width &&
-    a.left + a.width > b.left &&
-    a.top < b.top + b.height &&
-    a.top + a.height > b.top;
-
-  flat.forEach((node, idx) => {
-    if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) return;
-    if (node.isGroup) return;
-    const lb = getLayerBounds(node.layer);
-    const sitsBelowASlot = slotEntries.some(
-      (s) => idx < s.idx && (lb.width === 0 || overlapsRect(lb, s.bounds))
-    );
-    if (sitsBelowASlot || idx <= minSlotIdx) {
-      overlayExclude.add(node.id);
-    } else {
-      bgExclude.add(node.id);
-    }
-  });
-
-  // Extract editable Photoshop text layers so unedited text stays 100% pixel-identical
-  // (saved as txt-N.png from Photoshop's layer.canvas) and edits wrap cleanly!
-  const extractedTextLayers: TextOverlay[] = [];
-  if (!compositeOnly) {
-    for (const node of flat) {
-      if (selectedSet.has(node.id) || demoClippedIds.has(node.id)) continue;
-      if (node.isGroup || node.layer.hidden || !node.layer.text?.text) continue;
-      const rawText = node.layer.text.text.replace(/\r\n?/g, '\n').trim();
-      if (!rawText) continue;
-      const bounds = getLayerBounds(node.layer);
-      const docW = Math.max(1, psd.width);
-      const docH = Math.max(1, psd.height);
-      const boxW = bounds.width > 0 ? bounds.width / docW : 0.4;
-      const boxH = bounds.height > 0 ? bounds.height / docH : 0.08;
-      const boxX = bounds.width > 0 ? bounds.left / docW : 0.3;
-      const boxY = bounds.height > 0 ? bounds.top / docH : 0.1;
-      const cx = Math.max(0.05, Math.min(0.95, boxX + boxW / 2));
-      const cy = Math.max(0.05, Math.min(0.95, boxY + boxH / 2));
-
-      const style = node.layer.text.style;
-      const fill = style?.fillColor as { r?: number; g?: number; b?: number } | undefined;
-      const hexColor =
-        fill && typeof fill.r === 'number' && typeof fill.g === 'number' && typeof fill.b === 'number'
-          ? '#' +
-            [fill.r, fill.g, fill.b]
-              .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
-              .join('')
-          : '#18181b';
-      const refSize = Math.round(((style?.fontSize || 36) * 3600) / docH);
-
-      let imageFile: string | undefined;
-      if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
-        const txtIdx = extractedTextLayers.length + 1;
-        const txtScale = Math.min(1800 / Math.max(1, bounds.width), 1);
-        const txtMasked =
-          getMaskedLayerCanvas(node.layer, txtScale) || (node.layer.canvas as unknown as Canvas);
-        const tw = Math.max(1, Math.round((bounds.width || node.layer.canvas.width) * txtScale));
-        const th = Math.max(1, Math.round((bounds.height || node.layer.canvas.height) * txtScale));
-        const tCanvas = createCanvas(tw, th);
-        tCanvas.getContext('2d').drawImage(txtMasked, 0, 0, tw, th);
-        const txtFileName = `txt-${txtIdx}.png`;
-        await canvasToSharp(tCanvas)
-          .png({ compressionLevel: 1 })
-          .toFile(path.join(tplDir, txtFileName));
-        imageFile = txtFileName;
-      }
-
-      extractedTextLayers.push({
-        id: `psdtxt-${extractedTextLayers.length + 1}`,
-        text: rawText,
-        originalText: rawText,
-        edited: false,
-        x: cx,
-        y: cy,
-        boxX,
-        boxY,
-        boxWidth: boxW,
-        boxHeight: boxH,
-        fontSize: Math.max(10, Math.min(260, refSize)),
-        fontFamily: style?.font?.name?.toLowerCase().includes('script')
-          ? 'Brush Script MT'
-          : style?.font?.name?.toLowerCase().includes('arial') ||
-            style?.font?.name?.toLowerCase().includes('sans')
-          ? 'Arial'
-          : 'Georgia',
-        color: hexColor,
-        align: rawText.includes('\n') ? 'left' : 'center',
-        bold: false,
-        italic: false,
-        psdLayerPath: node.path,
-        imageFile,
-      });
-      // Exclude original text from static background/overlay so txt-N.png or edits control it cleanly
-      bgExclude.add(node.id);
-      overlayExclude.add(node.id);
-    }
-  }
+  const { bgExclude, overlayExclude, extractedTextLayers } =
+    await extractPsdTextAndSplitExclusions({
+      psd,
+      flat,
+      selectedSet,
+      demoClippedIds,
+      tplDir,
+      compositeOnly,
+    });
 
   const hasAdjustmentLayer = flat.some((n) => !n.layer.hidden && !!n.layer.adjustment);
 
@@ -938,6 +962,7 @@ export async function importMarketPsdTemplate(
     backgroundLayerPath: bgPath,
     overlayLayerPath: overlayPath,
     textLayers: extractedTextLayers.length > 0 ? extractedTextLayers : undefined,
+    textLayersSynced: 2,
     slots,
     createdAt: new Date().toISOString(),
   };
@@ -1505,6 +1530,76 @@ export async function ensureBuiltinTemplates(): Promise<AlbumTemplate[]> {
 
 let ensuredBuiltinsForDir: string | null = null;
 
+/**
+ * Migrates previously imported Market PSDs that were created before textLayers extraction,
+ * extracting txt-N.png & excluding text from static background/overlay in-place without re-importing.
+ */
+async function syncLegacyMarketTemplateText(tpl: AlbumTemplate, tplDir: string): Promise<AlbumTemplate> {
+  if (tpl.source !== 'market-psd' || tpl.textLayersSynced === 2 || !fs.existsSync(tpl.psdFilePath)) {
+    return tpl;
+  }
+  const stat = fs.statSync(tpl.psdFilePath);
+  const isLowMemCloud =
+    !!process.env.RENDER ||
+    process.env.EASYALBUM_LOW_MEM === '1' ||
+    os.totalmem() <= 1.2 * 1024 * 1024 * 1024;
+  if (isLowMemCloud && stat.size > 30 * 1024 * 1024) {
+    return tpl;
+  }
+
+  try {
+    initAgPsdCanvas();
+    let buffer: Buffer | null = fs.readFileSync(tpl.psdFilePath);
+    const psd = readPsdSafe(buffer, {
+      skipCompositeImageData: stat.size > 25 * 1024 * 1024,
+      skipLayerImageData: false,
+    });
+    buffer = null;
+
+    const flat = flattenLayerTree(psd.children);
+    const selectedSet = new Set(tpl.slots.map((s) => layerIdFromPath(s.layerPath)));
+    const demoClippedIds = new Set<string>();
+    for (const s of tpl.slots) {
+      for (const cp of s.clippedLayerPaths || []) {
+        demoClippedIds.add(layerIdFromPath(cp));
+      }
+    }
+
+    const { bgExclude, overlayExclude, extractedTextLayers } =
+      await extractPsdTextAndSplitExclusions({
+        psd,
+        flat,
+        selectedSet,
+        demoClippedIds,
+        tplDir,
+        compositeOnly: false,
+      });
+
+    if (extractedTextLayers.length > 0) {
+      const bgCanvas = compositePsdToCanvas(psd, bgExclude, 1800);
+      const overlayCanvas = compositePsdToCanvas(psd, overlayExclude, 1800);
+      const bgPath = tpl.backgroundLayerPath || path.join(tplDir, 'background.png');
+      const overlayPath = tpl.overlayLayerPath || path.join(tplDir, 'overlay.png');
+      await canvasToSharp(bgCanvas).png({ compressionLevel: 1 }).toFile(bgPath);
+      await canvasToSharp(overlayCanvas).png({ compressionLevel: 1 }).toFile(overlayPath);
+    }
+
+    psd.children = undefined;
+    psd.canvas = undefined;
+
+    const updated: AlbumTemplate = {
+      ...tpl,
+      textLayers: extractedTextLayers.length > 0 ? extractedTextLayers : tpl.textLayers,
+      textLayersSynced: 2,
+    };
+    fs.writeFileSync(path.join(tplDir, 'template.json'), JSON.stringify(updated, null, 2), 'utf-8');
+    return updated;
+  } catch (err) {
+    console.warn(`[PSD Engine] Legacy text sync skipped for ${tpl.name}:`, err);
+    return tpl;
+  }
+}
+
 export async function listAllTemplates(): Promise<AlbumTemplate[]> {
   const templatesDir = getTemplatesDir();
   if (ensuredBuiltinsForDir !== templatesDir) {
@@ -1516,10 +1611,12 @@ export async function listAllTemplates(): Promise<AlbumTemplate[]> {
   const dirs = fs.readdirSync(templatesDir, { withFileTypes: true }).filter((d) => d.isDirectory());
   const all: AlbumTemplate[] = [];
   for (const d of dirs) {
-    const jsonPath = path.join(templatesDir, d.name, 'template.json');
+    const dirPath = path.join(templatesDir, d.name);
+    const jsonPath = path.join(dirPath, 'template.json');
     if (fs.existsSync(jsonPath)) {
       try {
-        all.push(JSON.parse(fs.readFileSync(jsonPath, 'utf-8')));
+        const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+        all.push(await syncLegacyMarketTemplateText(parsed, dirPath));
       } catch {
         // skip invalid
       }

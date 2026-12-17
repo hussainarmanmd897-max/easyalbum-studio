@@ -257,7 +257,30 @@ async function main() {
     gradientOpacity: 0.22,
     gradientBlend: 'soft-light',
   };
-  console.log(`   OK: Auto-generated ${sheets.length} album sheets (with Pro Photo, Sheet Gradient & Frame edits).`);
+  // Verify editing extracted PSD text + adding a cover patch overlay updates PSD & JPEG exports
+  const marketIdx = sheets.findIndex((s) => s.templateId === importedMarketTpl.id);
+  assert(marketIdx >= 0, 'At least one auto-generated sheet must use imported Market PSD');
+  const marketSheet = sheets[marketIdx];
+  assert(marketSheet.textOverlays.length >= 1, 'Market PSD sheet should inherit textOverlays');
+  marketSheet.textOverlays[0].text = 'Aarav & Meera\n24 Dec 2026';
+  marketSheet.textOverlays[0].edited = true;
+  marketSheet.textOverlays.push({
+    id: 'txt-cover-1',
+    text: 'New Couple Date',
+    x: 0.5,
+    y: 0.85,
+    boxWidth: 0.25,
+    boxHeight: 0.08,
+    fontSize: 42,
+    fontFamily: 'Georgia',
+    color: '#18181b',
+    align: 'center',
+    bold: true,
+    italic: false,
+    coverBgColor: '#ffffff',
+    edited: true,
+  });
+  console.log(`   OK: Auto-generated ${sheets.length} album sheets (with Pro Photo, Sheet Gradient, Editable PSD Text & Cover Patch).`);
 
   console.log('5) Exporting sheets to 300 DPI JPEG & Photoshop-aligned layered PSD...');
   const project: AlbumProject = {
@@ -323,6 +346,12 @@ async function main() {
       const names = (parsedExportedPsd.children || []).map((l) => l.name);
       assert(names.includes('Custom Background Tint'), 'PSD must include Custom Background Tint');
       assert(names.includes('Custom Frame Borders'), 'PSD must include Custom Frame Borders');
+    }
+    if (idx === marketIdx) {
+      const names = (parsedExportedPsd.children || []).map((l) => l.name);
+      assert(names.includes('Custom Sheet Titles'), 'PSD must include Custom Sheet Titles for edited PSD text');
+      const origTitleLayer = (parsedExportedPsd.children || []).find((l) => l.name === 'Shubh Vivah Title');
+      assert(origTitleLayer?.hidden === true, 'Edited original PSD text layer must be hidden in exported PSD');
     }
   }
   assert(results[0].jsxPath && fs.existsSync(results[0].jsxPath), 'JSX script missing');

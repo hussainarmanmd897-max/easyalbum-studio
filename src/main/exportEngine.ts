@@ -311,6 +311,17 @@ async function drawTextOverlaysOnCanvas(
   const scaleFactor = targetH / 3600; // Reference 12in @ 300DPI = 3600px
 
   for (const t of sheet.textOverlays) {
+    if (t.coverBgColor) {
+      const cw = Math.max(1, Math.round((t.boxWidth || 0.28) * targetW));
+      const ch = Math.max(1, Math.round((t.boxHeight || 0.08) * targetH));
+      const cx = Math.round(t.x * targetW - cw / 2);
+      const cy = Math.round(t.y * targetH - ch / 2);
+      ctx.save();
+      ctx.fillStyle = t.coverBgColor;
+      ctx.fillRect(cx, cy, cw, ch);
+      ctx.restore();
+    }
+
     if (!t.edited && t.imageFile && tplDir) {
       if (skipUneditedPsdText) continue;
       const imgPath = path.join(tplDir, t.imageFile);
@@ -918,12 +929,19 @@ export async function exportSheetToPsd(
         return found;
       };
       const sheetTextById = new Map((sheet.textOverlays || []).map((t) => [t.id, t]));
+      const sheetTextByPath = new Map(
+        (sheet.textOverlays || [])
+          .filter((t) => t.psdLayerPath && t.psdLayerPath.length > 0)
+          .map((t) => [t.psdLayerPath!.join('.'), t])
+      );
       for (const tl of template.textLayers) {
         if (!tl.psdLayerPath) continue;
-        const currentItem = sheetTextById.get(tl.id);
+        const currentItem =
+          sheetTextById.get(tl.id) || sheetTextByPath.get(tl.psdLayerPath.join('.'));
         const stillSame =
           currentItem &&
           !currentItem.edited &&
+          !currentItem.coverBgColor &&
           currentItem.text === tl.text &&
           currentItem.color === tl.color;
         if (!stillSame) {

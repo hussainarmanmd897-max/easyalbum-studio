@@ -26,6 +26,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Type,
   Undo2,
   Wand2,
 } from 'lucide-react';
@@ -70,6 +71,8 @@ export default function App() {
   const [templates, setTemplates] = useState<AlbumTemplate[]>([]);
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
 
   // Selections for EasyAlbum batch conversion
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
@@ -213,7 +216,8 @@ export default function App() {
           occasion: params.occasion,
           templateId: defaultTpl.id,
           placements: createEmptyPlacements(defaultTpl),
-          textOverlays: [],
+          textOverlays: cloneTemplateTextOverlays(defaultTpl),
+          psdTextSynced: true,
         }
       : null;
 
@@ -304,6 +308,24 @@ export default function App() {
     [activeSheet, templatesById]
   );
 
+  // Auto-load newly extracted PSD text layers once onto older unsynced sheets
+  useEffect(() => {
+    const proj = activeProjectRef.current;
+    if (!proj || !activeSheet || !activeTemplate) return;
+    if (
+      !activeSheet.psdTextSynced &&
+      activeTemplate.textLayers &&
+      activeTemplate.textLayers.length > 0 &&
+      activeSheet.textOverlays.length === 0
+    ) {
+      const cloned = cloneTemplateTextOverlays(activeTemplate);
+      const nextSheets = proj.sheets.map((s) =>
+        s.id === activeSheet.id ? { ...s, textOverlays: cloned, psdTextSynced: true } : s
+      );
+      void persistProject({ ...proj, sheets: nextSheets }, false);
+    }
+  }, [activeSheet, activeTemplate, persistProject]);
+
   // Usage counter per photo across all sheets + live Photoshop placements (supports multi-use)
   const photoUsageCount = useMemo(() => {
     const counts = new Map<string, number>();
@@ -352,6 +374,7 @@ export default function App() {
         templateId: tpl.id,
         placements,
         textOverlays: cloneTemplateTextOverlays(tpl),
+        psdTextSynced: true,
       };
       await persistProject({ ...activeProject, sheets: [newSheet] });
       setActiveSheetId(newSheet.id);
@@ -380,6 +403,7 @@ export default function App() {
       templateId: tpl.id,
       placements: nextPlacements,
       textOverlays: cloneTemplateTextOverlays(tpl),
+      psdTextSynced: true,
     }));
     setSelectedSlotId(tpl.slots[0]?.id || null);
     notify(`Applied template "${tpl.name}"`);
@@ -401,6 +425,7 @@ export default function App() {
       templateId: tpl.id,
       placements,
       textOverlays: cloneTemplateTextOverlays(tpl),
+      psdTextSynced: true,
     };
     await persistProject({
       ...activeProject,
@@ -588,24 +613,49 @@ export default function App() {
     setActiveSheetId(copy.id);
   };
 
-  const handleAddTextOverlay = async (presetText?: string) => {
+  const handleAddTextOverlay = async (presetText?: string, patch?: Partial<TextOverlay>) => {
     if (!activeSheet) return;
+    const isCoverPatch = !!patch?.coverBgColor;
     const overlay: TextOverlay = {
       id: `txt-${uuidv4().slice(0, 6)}`,
       text: presetText || activeProject?.clientName || 'Wedding Memories',
       x: 0.5,
-      y: presetText ? 0.08 : 0.92,
+      y: isCoverPatch ? 0.5 : presetText ? 0.08 : 0.92,
+      boxWidth: isCoverPatch ? 0.28 : undefined,
+      boxHeight: isCoverPatch ? 0.08 : undefined,
       fontSize: 84,
       fontFamily: 'Georgia',
-      color: '#f5e1a4',
+      color: isCoverPatch ? '#18181b' : '#f5e1a4',
       align: 'center',
       bold: true,
       italic: false,
+      edited: true,
+      ...patch,
     };
     await updateSheet(activeSheet.id, (s) => ({
       ...s,
       textOverlays: [...s.textOverlays, overlay],
     }));
+    setSelectedSlotId(null);
+    setSelectedTextId(overlay.id);
+    setInspectorTab('sheet');
+  };
+
+  const handleUpdateTextOverlay = async (textId: string, patch: Partial<TextOverlay>) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      textOverlays: s.textOverlays.map((t) => (t.id === textId ? { ...t, ...patch } : t)),
+    }));
+  };
+
+  const handleDeleteTextOverlay = async (textId: string) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      textOverlays: s.textOverlays.filter((t) => t.id !== textId),
+    }));
+    if (selectedTextId === textId) setSelectedTextId(null);
   };
 
   const handleImportPsdFolder = async () => {
@@ -1516,17 +1566,45 @@ export default function App() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               {activeSheet && activeTemplate && (
-                <button
-                  type="button"
-                  onClick={() => setIsSaveTemplateOpen(true)}
-                  className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-300"
-                  title="Save this sheet's borders, colors, and badges as a reusable template"
-                >
-                  <BookmarkPlus className="h-3.5 w-3.5 text-amber-400" />
-                  Save as Template
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectorTab('sheet');
+                      setMobilePane('edit');
+                      if (activeSheet.textOverlays.length > 0) {
+                        setSelectedSlotId(null);
+                        setSelectedTextId(activeSheet.textOverlays[0].id);
+                      } else {
+                        void handleAddTextOverlay('Client Name & Date', {
+                          coverBgColor: '#ffffff',
+                          color: '#18181b',
+                          boxWidth: 0.28,
+                          boxHeight: 0.08,
+                          fontSize: 46,
+                        });
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                    title="Edit existing PSD text or cover/replace baked client names & dates"
+                  >
+                    <Type className="h-3.5 w-3.5 text-sky-400" />
+                    {activeSheet.textOverlays.length > 0
+                      ? `Edit Text (${activeSheet.textOverlays.length})`
+                      : 'Edit / Replace Text'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsSaveTemplateOpen(true)}
+                    className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-300"
+                    title="Save this sheet's borders, colors, and badges as a reusable template"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5 text-amber-400" />
+                    Save as Template
+                  </button>
+                </>
               )}
               {activeSheet && activeTemplate && selectedPhotoIds.size > 0 && (
                 <button
@@ -1556,10 +1634,27 @@ export default function App() {
                 sheet={activeSheet}
                 template={activeTemplate}
                 selectedSlotId={selectedSlotId}
+                selectedTextId={selectedTextId}
                 showGuides={showGuides}
-                onSelectSlot={setSelectedSlotId}
+                onSelectSlot={(id) => {
+                  setSelectedSlotId(id);
+                  if (id) setSelectedTextId(null);
+                }}
+                onSelectText={(id) => {
+                  setSelectedTextId(id);
+                  if (id) {
+                    setSelectedSlotId(null);
+                    setInspectorTab('sheet');
+                  }
+                }}
                 onPickPhotoForSlot={handlePickPhotoForSlot}
                 onUpdatePlacement={handleUpdatePlacement}
+                onUpdateTextOverlay={handleUpdateTextOverlay}
+                onDeleteTextOverlay={handleDeleteTextOverlay}
+                onOpenTextTab={() => {
+                  setInspectorTab('sheet');
+                  setMobilePane('edit');
+                }}
                 onAssignPhotoToSlot={handleAssignPhotoToSlot}
                 onSwapSlots={handleSwapSlots}
                 onSyncPhotoDimensions={handleSyncPhotoDimensions}
@@ -1580,6 +1675,7 @@ export default function App() {
         <PhotoEditorInspector
           activeSheet={activeSheet}
           selectedSlotId={selectedSlotId}
+          selectedTextId={selectedTextId}
           selectedPlacement={selectedPlacement}
           selectedPhoto={selectedPhoto}
           copiedAdjustments={copiedAdjustments}
@@ -1591,6 +1687,12 @@ export default function App() {
           onApplyAdjustmentsToSheet={handleApplyAiCorrectionToSheet}
           onUpdateSheet={updateSheet}
           onAddTextOverlay={handleAddTextOverlay}
+          onSelectText={(id) => {
+            setSelectedTextId(id);
+            if (id) setSelectedSlotId(null);
+          }}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
           isDesignLocked={activeTemplate?.source === 'market-psd'}
           className={`${
             mobilePane === 'edit' ? 'flex w-full' : 'hidden'

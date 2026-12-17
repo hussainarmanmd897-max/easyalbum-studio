@@ -80,6 +80,8 @@ export interface AlbumTemplate {
   backgroundColor?: string;
   /** Editable text layers extracted from imported PSD */
   textLayers?: TextOverlay[];
+  /** Sync version so existing Market PSDs auto-extract text layers cleanly */
+  textLayersSynced?: number;
   slots: TemplateSlot[];
   createdAt: string;
 }
@@ -201,6 +203,8 @@ export interface TextOverlay {
   boxHeight?: number;
   originalText?: string;
   edited?: boolean;
+  /** Optional opaque patch color behind text to cover baked/rasterized client names or dates */
+  coverBgColor?: string;
 }
 
 export interface SheetColorGrade {
@@ -224,6 +228,7 @@ export interface AlbumSheet {
   templateId: string;
   placements: Record<string, SlotPlacement>;
   textOverlays: TextOverlay[];
+  psdTextSynced?: boolean;
   /** Optional custom sheet background tint/color override */
   customBgColor?: string;
   customBgOpacity?: number;

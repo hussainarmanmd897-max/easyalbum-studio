@@ -29,7 +29,6 @@ export function cloneTemplateTextOverlays(template?: AlbumTemplate): TextOverlay
   if (!template?.textLayers || template.textLayers.length === 0) return [];
   return template.textLayers.map((t) => ({
     ...t,
-    id: `txt-${uuidv4().slice(0, 6)}`,
   }));
 }
 
@@ -153,6 +152,7 @@ export function autoGenerateSheets(params: {
       templateId: chosenTemplate.id,
       placements,
       textOverlays: cloneTemplateTextOverlays(chosenTemplate),
+      psdTextSynced: true,
     });
 
     sheetNo++;

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ClipboardCopy,
   ClipboardPaste,
+  Eraser,
   FlipHorizontal2,
   FlipVertical2,
   Lock,
@@ -108,6 +109,7 @@ import { mediaUrl } from '../media';
 interface PhotoEditorInspectorProps {
   activeSheet: AlbumSheet | null;
   selectedSlotId: string | null;
+  selectedTextId?: string | null;
   selectedPlacement: SlotPlacement | undefined;
   selectedPhoto: PhotoItem | undefined;
   copiedAdjustments: PhotoAdjustments | null;
@@ -115,7 +117,10 @@ interface PhotoEditorInspectorProps {
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
   onApplyAdjustmentsToSheet: (adj: PhotoAdjustments) => void;
   onUpdateSheet: (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => void;
-  onAddTextOverlay: (presetText?: string) => void;
+  onAddTextOverlay: (presetText?: string, patch?: Partial<TextOverlay>) => void;
+  onSelectText?: (textId: string | null) => void;
+  activeTab?: 'photo' | 'frame' | 'sheet';
+  onTabChange?: (tab: 'photo' | 'frame' | 'sheet') => void;
   isDesignLocked?: boolean;
   className?: string;
 }
@@ -146,6 +151,7 @@ const BADGE_PRESETS = [
 export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   activeSheet,
   selectedSlotId,
+  selectedTextId,
   selectedPlacement,
   selectedPhoto,
   copiedAdjustments,
@@ -154,10 +160,18 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   onApplyAdjustmentsToSheet,
   onUpdateSheet,
   onAddTextOverlay,
+  onSelectText,
+  activeTab: controlledTab,
+  onTabChange,
   isDesignLocked = false,
   className,
 }) => {
-  const [tab, setTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const [internalTab, setInternalTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: 'photo' | 'frame' | 'sheet') => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
 
   const adj = selectedPlacement?.adjustments || DEFAULT_ADJUSTMENTS;
 
@@ -828,18 +842,42 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
 
             {/* Editable Text on PSD & Ceremony Badges (unlocked even on Market PSDs!) */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-1">
                 <span className="text-[11px] font-semibold text-zinc-300">
-                  PSD Text &amp; Ceremony Titles
+                  PSD Text &amp; Names / Dates
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onAddTextOverlay()}
-                  className="rounded bg-amber-500 px-2 py-1 text-[10px] font-bold text-zinc-950 hover:bg-amber-400"
-                >
-                  + Custom Text
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAddTextOverlay('Client Name & Date', {
+                        coverBgColor: '#ffffff',
+                        color: '#18181b',
+                        boxWidth: 0.28,
+                        boxHeight: 0.08,
+                        fontSize: 46,
+                      })
+                    }
+                    className="flex items-center gap-1 rounded bg-sky-500/20 px-2 py-1 text-[10px] font-bold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
+                    title="Drop an opaque cover patch over baked client names/dates and type new text"
+                  >
+                    <Eraser className="h-3 w-3" />
+                    Replace Baked
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAddTextOverlay()}
+                    className="rounded bg-amber-500 px-2 py-1 text-[10px] font-bold text-zinc-950 hover:bg-amber-400"
+                  >
+                    + Text
+                  </button>
+                </div>
               </div>
+              <p className="text-[10px] leading-relaxed text-zinc-500">
+                Click or double-click text directly on the sheet to edit or drag it. Use{' '}
+                <strong className="text-sky-300">Replace Baked</strong> to cover client names/dates
+                flattened inside a Market PSD.
+              </p>
               <div className="flex flex-wrap gap-1">
                 {BADGE_PRESETS.map((b) => (
                   <button
@@ -855,10 +893,17 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
             </div>
 
             {/* Active Text Overlays */}
-            {activeSheet.textOverlays.map((txt: TextOverlay) => (
+            {activeSheet.textOverlays.map((txt: TextOverlay) => {
+              const isSelectedText = selectedTextId === txt.id;
+              return (
               <div
                 key={txt.id}
-                className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-2.5"
+                onClick={() => onSelectText?.(txt.id)}
+                className={`space-y-2 rounded-xl border bg-zinc-950/60 p-2.5 transition ${
+                  isSelectedText
+                    ? 'border-amber-400 ring-1 ring-amber-400/40'
+                    : 'border-zinc-800 hover:border-zinc-700'
+                }`}
               >
                 {txt.imageFile && (
                   <div className="flex items-center justify-between text-[10px]">
@@ -921,6 +966,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       }))
                     }
                     className="rounded p-1 text-zinc-500 hover:text-red-400"
+                    title="Delete / hide text"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -964,6 +1010,48 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   />
                 </div>
 
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/50 px-2 py-1 text-[10px]">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={!!txt.coverBgColor}
+                      onChange={(e) =>
+                        onUpdateSheet(activeSheet.id, (s) => ({
+                          ...s,
+                          textOverlays: s.textOverlays.map((t) =>
+                            t.id === txt.id
+                              ? {
+                                  ...t,
+                                  coverBgColor: e.target.checked ? t.coverBgColor || '#ffffff' : undefined,
+                                  boxWidth: t.boxWidth || 0.28,
+                                  boxHeight: t.boxHeight || 0.08,
+                                }
+                              : t
+                          ),
+                        }))
+                      }
+                      className="accent-sky-500"
+                    />
+                    <span>Cover Old Text Patch</span>
+                  </label>
+                  {txt.coverBgColor && (
+                    <input
+                      type="color"
+                      value={txt.coverBgColor}
+                      onChange={(e) =>
+                        onUpdateSheet(activeSheet.id, (s) => ({
+                          ...s,
+                          textOverlays: s.textOverlays.map((t) =>
+                            t.id === txt.id ? { ...t, coverBgColor: e.target.value } : t
+                          ),
+                        }))
+                      }
+                      title="Patch background color (or use Pick Bg on canvas bar)"
+                      className="h-5 w-7 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                    />
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-2 text-[10px] text-zinc-400">
                   <label>
                     X: {Math.round(txt.x * 100)}%
@@ -973,14 +1061,18 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       max={0.95}
                       step={0.01}
                       value={txt.x}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nx = Number(e.target.value);
                         onUpdateSheet(activeSheet.id, (s) => ({
                           ...s,
-                          textOverlays: s.textOverlays.map((t) =>
-                            t.id === txt.id ? { ...t, x: Number(e.target.value) } : t
-                          ),
-                        }))
-                      }
+                          textOverlays: s.textOverlays.map((t) => {
+                            if (t.id !== txt.id) return t;
+                            const dx = nx - t.x;
+                            const bx = typeof t.boxX === 'number' ? t.boxX + dx : undefined;
+                            return { ...t, x: nx, boxX: bx };
+                          }),
+                        }));
+                      }}
                       className="w-full accent-amber-500"
                     />
                   </label>
@@ -992,20 +1084,70 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       max={0.95}
                       step={0.01}
                       value={txt.y}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const ny = Number(e.target.value);
                         onUpdateSheet(activeSheet.id, (s) => ({
                           ...s,
-                          textOverlays: s.textOverlays.map((t) =>
-                            t.id === txt.id ? { ...t, y: Number(e.target.value) } : t
-                          ),
-                        }))
-                      }
+                          textOverlays: s.textOverlays.map((t) => {
+                            if (t.id !== txt.id) return t;
+                            const dy = ny - t.y;
+                            const by = typeof t.boxY === 'number' ? t.boxY + dy : undefined;
+                            return { ...t, y: ny, boxY: by };
+                          }),
+                        }));
+                      }}
                       className="w-full accent-amber-500"
                     />
                   </label>
                 </div>
+
+                {txt.coverBgColor && (
+                  <div className="grid grid-cols-2 gap-2 text-[10px] text-zinc-400">
+                    <label>
+                      Patch W: {Math.round((txt.boxWidth || 0.28) * 100)}%
+                      <input
+                        type="range"
+                        min={0.06}
+                        max={0.9}
+                        step={0.01}
+                        value={txt.boxWidth || 0.28}
+                        onChange={(e) => {
+                          const nw = Number(e.target.value);
+                          onUpdateSheet(activeSheet.id, (s) => ({
+                            ...s,
+                            textOverlays: s.textOverlays.map((t) =>
+                              t.id === txt.id ? { ...t, boxWidth: nw, boxX: t.x - nw / 2 } : t
+                            ),
+                          }));
+                        }}
+                        className="w-full accent-sky-500"
+                      />
+                    </label>
+                    <label>
+                      Patch H: {Math.round((txt.boxHeight || 0.08) * 100)}%
+                      <input
+                        type="range"
+                        min={0.03}
+                        max={0.6}
+                        step={0.01}
+                        value={txt.boxHeight || 0.08}
+                        onChange={(e) => {
+                          const nh = Number(e.target.value);
+                          onUpdateSheet(activeSheet.id, (s) => ({
+                            ...s,
+                            textOverlays: s.textOverlays.map((t) =>
+                              t.id === txt.id ? { ...t, boxHeight: nh, boxY: t.y - nh / 2 } : t
+                            ),
+                          }));
+                        }}
+                        className="w-full accent-sky-500"
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

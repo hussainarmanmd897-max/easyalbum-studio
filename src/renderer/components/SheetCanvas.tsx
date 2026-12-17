@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Bold,
   Crop,
+  Eraser,
   FlipHorizontal2,
   ImagePlus,
   Maximize2,
   Move,
+  Pipette,
   RotateCcw,
   RotateCw,
   Trash2,
+  Type,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -19,6 +23,7 @@ import {
   PhotoAdjustments,
   PhotoItem,
   SlotPlacement,
+  TextOverlay,
 } from '../../shared/types';
 import { mediaUrl } from '../media';
 
@@ -27,10 +32,15 @@ interface SheetCanvasProps {
   sheet: AlbumSheet;
   template: AlbumTemplate | undefined;
   selectedSlotId: string | null;
+  selectedTextId?: string | null;
   showGuides: boolean;
-  onSelectSlot: (slotId: string) => void;
+  onSelectSlot: (slotId: string | null) => void;
+  onSelectText?: (textId: string | null) => void;
   onPickPhotoForSlot: (slotId: string) => void;
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
+  onUpdateTextOverlay?: (textId: string, patch: Partial<TextOverlay>) => void;
+  onDeleteTextOverlay?: (textId: string) => void;
+  onOpenTextTab?: () => void;
   onAssignPhotoToSlot: (slotId: string, photoId: string) => void;
   onSwapSlots: (slotA: string, slotB: string) => void;
   onSyncPhotoDimensions?: (photoId: string, width: number, height: number) => void;
@@ -61,20 +71,40 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   sheet,
   template,
   selectedSlotId,
+  selectedTextId,
   showGuides,
   onSelectSlot,
+  onSelectText,
   onPickPhotoForSlot,
   onUpdatePlacement,
+  onUpdateTextOverlay,
+  onDeleteTextOverlay,
+  onOpenTextTab,
   onAssignPhotoToSlot,
   onSwapSlots,
   onSyncPhotoDimensions,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const paperRef = useRef<HTMLDivElement>(null);
+  const quickTextInputRef = useRef<HTMLTextAreaElement>(null);
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
   const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
+  const [eyedropperTextId, setEyedropperTextId] = useState<string | null>(null);
   const [naturalSizes, setNaturalSizes] = useState<Record<string, { w: number; h: number }>>({});
+  const dragTextRef = useRef<{
+    textId: string;
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    initX: number;
+    initY: number;
+    initBoxX: number;
+    initBoxY: number;
+    initBoxW: number;
+    initBoxH: number;
+  } | null>(null);
   const dragPanRef = useRef<{
     slotId: string;
     startX: number;
@@ -214,6 +244,65 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     return template.slots[(idx + 1) % template.slots.length].id;
   };
 
+  const handlePickSheetColorAtEvent = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!eyedropperTextId || !paperRef.current || !template) return;
+    e.stopPropagation();
+    const rect = paperRef.current.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const targetId = eyedropperTextId;
+    setEyedropperTextId(null);
+
+    try {
+      const sampleW = 300;
+      const sampleH = Math.max(80, Math.round((canvasH / Math.max(1, canvasW)) * sampleW));
+      const c = document.createElement('canvas');
+      c.width = sampleW;
+      c.height = sampleH;
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, sampleW, sampleH);
+      const loadImg = (src: string) =>
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = src;
+        });
+      if (template.backgroundLayerPath) {
+        try {
+          const bgIm = await loadImg(mediaUrl(template.backgroundLayerPath));
+          ctx.drawImage(bgIm, 0, 0, sampleW, sampleH);
+        } catch {
+          // ignore
+        }
+      }
+      if (template.overlayLayerPath) {
+        try {
+          const ovIm = await loadImg(mediaUrl(template.overlayLayerPath));
+          ctx.drawImage(ovIm, 0, 0, sampleW, sampleH);
+        } catch {
+          // ignore
+        }
+      }
+      const px = Math.min(sampleW - 1, Math.max(0, Math.round(nx * sampleW)));
+      const py = Math.min(sampleH - 1, Math.max(0, Math.round(ny * sampleH)));
+      const d = ctx.getImageData(px, py, 1, 1).data;
+      const hex = `#${[d[0], d[1], d[2]]
+        .map((v) => v.toString(16).padStart(2, '0'))
+        .join('')}`;
+      onUpdateTextOverlay?.(targetId, { coverBgColor: hex });
+    } catch {
+      // Fallback safely if canvas read fails
+    }
+  };
+
+  const selectedTextOverlay = selectedTextId
+    ? sheet.textOverlays.find((t) => t.id === selectedTextId)
+    : undefined;
+
   if (!template) {
     return (
       <div
@@ -232,7 +321,20 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     >
       {/* Sheet Paper Surface */}
       <div
-        style={{ width: `${canvasW}px`, height: `${canvasH}px`, filter: sheetFilterCss }}
+        ref={paperRef}
+        onClick={(e) => {
+          if (eyedropperTextId) {
+            void handlePickSheetColorAtEvent(e);
+            return;
+          }
+          onSelectText?.(null);
+        }}
+        style={{
+          width: `${canvasW}px`,
+          height: `${canvasH}px`,
+          filter: sheetFilterCss,
+          cursor: eyedropperTextId ? 'crosshair' : undefined,
+        }}
         className="relative overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80"
       >
         {/* 1. Template Background + Optional Custom Color Tint */}
@@ -320,6 +422,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 maskRepeat: 'no-repeat',
               }}
               onClick={() => {
+                if (eyedropperTextId) return;
+                onSelectText?.(null);
                 onSelectSlot(slot.id);
                 if (!photo) {
                   onPickPhotoForSlot(slot.id);
@@ -504,27 +608,138 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           />
         )}
 
-        {/* 4. Text Overlays (pixel-exact PSD PNG when untouched, wrapped live text when edited) */}
+        {/* 4. Text Overlays (pixel-exact PSD PNG when untouched, wrapped live text when edited; clickable & draggable!) */}
         {sheet.textOverlays.map((t) => {
+          const isTextSelected = selectedTextId === t.id;
+          const bw = t.boxWidth || (t.coverBgColor ? 0.28 : 0.35);
+          const bh = t.boxHeight || 0.08;
+          const boxLeft = typeof t.boxX === 'number' ? t.boxX : Math.max(0, t.x - bw / 2);
+          const boxTop = typeof t.boxY === 'number' ? t.boxY : Math.max(0, t.y - bh / 2);
+
+          const startDragText = (e: React.PointerEvent, mode: 'move' | 'resize') => {
+            if (eyedropperTextId) return;
+            e.stopPropagation();
+            onSelectSlot(null);
+            onSelectText?.(t.id);
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            dragTextRef.current = {
+              textId: t.id,
+              mode,
+              startX: e.clientX,
+              startY: e.clientY,
+              initX: t.x,
+              initY: t.y,
+              initBoxX: boxLeft,
+              initBoxY: boxTop,
+              initBoxW: bw,
+              initBoxH: bh,
+            };
+          };
+
+          const moveDragText = (e: React.PointerEvent) => {
+            const st = dragTextRef.current;
+            if (!st || st.textId !== t.id || !onUpdateTextOverlay) return;
+            const dx = (e.clientX - st.startX) / Math.max(1, canvasW);
+            const dy = (e.clientY - st.startY) / Math.max(1, canvasH);
+            if (st.mode === 'move') {
+              const nextX = Math.max(0.03, Math.min(0.97, st.initX + dx));
+              const nextY = Math.max(0.03, Math.min(0.97, st.initY + dy));
+              onUpdateTextOverlay(t.id, {
+                x: Number(nextX.toFixed(4)),
+                y: Number(nextY.toFixed(4)),
+                boxX: Number((st.initBoxX + (nextX - st.initX)).toFixed(4)),
+                boxY: Number((st.initBoxY + (nextY - st.initY)).toFixed(4)),
+              });
+            } else {
+              const nextW = Math.max(0.06, Math.min(0.92, st.initBoxW + dx * 2));
+              const nextH = Math.max(0.03, Math.min(0.7, st.initBoxH + dy * 2));
+              onUpdateTextOverlay(t.id, {
+                boxWidth: Number(nextW.toFixed(4)),
+                boxHeight: Number(nextH.toFixed(4)),
+                boxX: Number((st.initX - nextW / 2).toFixed(4)),
+                boxY: Number((st.initY - nextH / 2).toFixed(4)),
+              });
+            }
+          };
+
+          const endDragText = () => {
+            dragTextRef.current = null;
+          };
+
+          const coverPatchEl = t.coverBgColor ? (
+            <div
+              style={{
+                left: `${t.x * 100}%`,
+                top: `${t.y * 100}%`,
+                width: `${bw * 100}%`,
+                height: `${bh * 100}%`,
+                backgroundColor: t.coverBgColor,
+                transform: 'translate(-50%, -50%)',
+              }}
+              onPointerDown={(e) => startDragText(e, 'move')}
+              onPointerMove={moveDragText}
+              onPointerUp={endDragText}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onSelectSlot(null);
+                onSelectText?.(t.id);
+                onOpenTextTab?.();
+                setTimeout(() => quickTextInputRef.current?.focus(), 30);
+              }}
+              title="Drag to position cover patch over old text • Double-click to edit"
+              className={`absolute touch-none select-none ${
+                eyedropperTextId ? 'pointer-events-none' : 'cursor-move'
+              } ${
+                isTextSelected
+                  ? 'ring-2 ring-amber-400'
+                  : 'hover:ring-1 hover:ring-dashed hover:ring-amber-300/80'
+              }`}
+            />
+          ) : null;
+
           if (!t.edited && t.imageFile && tplDir) {
-            const leftPct = (t.boxX ?? Math.max(0, t.x - (t.boxWidth || 0.3) / 2)) * 100;
-            const topPct = (t.boxY ?? Math.max(0, t.y - (t.boxHeight || 0.1) / 2)) * 100;
-            const wPct = (t.boxWidth || 0.35) * 100;
-            const hPct = (t.boxHeight || 0.1) * 100;
             return (
-              <img
-                key={t.id}
-                src={mediaUrl(`${tplDir}/${t.imageFile}`)}
-                alt={t.text}
-                draggable={false}
-                style={{
-                  left: `${leftPct}%`,
-                  top: `${topPct}%`,
-                  width: `${wPct}%`,
-                  height: `${hPct}%`,
-                }}
-                className="pointer-events-none absolute object-contain select-none"
-              />
+              <React.Fragment key={t.id}>
+                {coverPatchEl}
+                <div
+                  style={{
+                    left: `${boxLeft * 100}%`,
+                    top: `${boxTop * 100}%`,
+                    width: `${bw * 100}%`,
+                    height: `${bh * 100}%`,
+                  }}
+                  onPointerDown={(e) => startDragText(e, 'move')}
+                  onPointerMove={moveDragText}
+                  onPointerUp={endDragText}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onSelectSlot(null);
+                    onSelectText?.(t.id);
+                    onOpenTextTab?.();
+                    setTimeout(() => quickTextInputRef.current?.focus(), 30);
+                  }}
+                  title="PSD Text — Click to select, drag to move, double-click to edit"
+                  className={`group absolute touch-none select-none ${
+                    eyedropperTextId ? 'pointer-events-none' : 'cursor-move'
+                  } ${
+                    isTextSelected
+                      ? 'rounded ring-2 ring-amber-400 bg-amber-400/5'
+                      : 'rounded hover:ring-1 hover:ring-dashed hover:ring-amber-300/75'
+                  }`}
+                >
+                  <img
+                    src={mediaUrl(`${tplDir}/${t.imageFile}`)}
+                    alt={t.text}
+                    draggable={false}
+                    className="pointer-events-none h-full w-full object-contain select-none"
+                  />
+                  {isTextSelected && (
+                    <span className="pointer-events-none -top-5 left-0 absolute whitespace-nowrap rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-zinc-950 shadow">
+                      Double-click or type below to edit
+                    </span>
+                  )}
+                </div>
+              </React.Fragment>
             );
           }
 
@@ -539,26 +754,59 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const translateX =
             t.align === 'left' ? '0%' : t.align === 'right' ? '-100%' : '-50%';
           return (
-            <div
-              key={t.id}
-              style={{
-                left: `${posLeftPct}%`,
-                top: `${t.y * 100}%`,
-                maxWidth: `${(t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.88) * 100}%`,
-                fontSize: `${fontPx}px`,
-                lineHeight: 1.32,
-                fontFamily: `${t.fontFamily}, Georgia, serif`,
-                color: t.color,
-                fontWeight: t.bold ? 700 : 400,
-                fontStyle: t.italic ? 'italic' : 'normal',
-                textAlign: t.align,
-                whiteSpace: 'pre-wrap',
-                transform: `translate(${translateX}, -50%)`,
-              }}
-              className="pointer-events-none absolute break-words select-none"
-            >
-              {t.text}
-            </div>
+            <React.Fragment key={t.id}>
+              {coverPatchEl}
+              <div
+                style={{
+                  left: `${posLeftPct}%`,
+                  top: `${t.y * 100}%`,
+                  maxWidth: `${(t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.88) * 100}%`,
+                  fontSize: `${fontPx}px`,
+                  lineHeight: 1.32,
+                  fontFamily: `${t.fontFamily}, Georgia, serif`,
+                  color: t.color,
+                  fontWeight: t.bold ? 700 : 400,
+                  fontStyle: t.italic ? 'italic' : 'normal',
+                  textAlign: t.align,
+                  whiteSpace: 'pre-wrap',
+                  transform: `translate(${translateX}, -50%)`,
+                }}
+                onPointerDown={(e) => startDragText(e, 'move')}
+                onPointerMove={moveDragText}
+                onPointerUp={endDragText}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onSelectSlot(null);
+                  onSelectText?.(t.id);
+                  onOpenTextTab?.();
+                  setTimeout(() => quickTextInputRef.current?.focus(), 30);
+                }}
+                title="Click to select, drag to move, double-click to edit"
+                className={`absolute touch-none break-words px-1 select-none ${
+                  eyedropperTextId ? 'pointer-events-none' : 'cursor-move'
+                } ${
+                  isTextSelected
+                    ? 'rounded ring-2 ring-amber-400 bg-amber-400/5'
+                    : 'rounded hover:ring-1 hover:ring-dashed hover:ring-amber-300/75'
+                }`}
+              >
+                {t.text || 'Empty Text'}
+              </div>
+              {isTextSelected && t.coverBgColor && (
+                <div
+                  style={{
+                    left: `${(t.x + bw / 2) * 100}%`,
+                    top: `${(t.y + bh / 2) * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  onPointerDown={(e) => startDragText(e, 'resize')}
+                  onPointerMove={moveDragText}
+                  onPointerUp={endDragText}
+                  title="Drag to resize cover patch box"
+                  className="absolute z-20 h-3 w-3 cursor-nwse-resize rounded-sm border border-zinc-950 bg-amber-400 shadow"
+                />
+              )}
+            </React.Fragment>
           );
         })}
 
@@ -717,6 +965,165 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Floating Quick Text Edit Bar when a PSD / Custom Text is Selected */}
+      {selectedTextOverlay && onUpdateTextOverlay && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-2.5 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-2xl border border-amber-500/40 bg-zinc-900/95 px-3 py-1.5 text-[11px] shadow-2xl backdrop-blur-md"
+        >
+          <Type className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <textarea
+            ref={quickTextInputRef}
+            rows={selectedTextOverlay.text.includes('\n') ? 2 : 1}
+            value={selectedTextOverlay.text}
+            onChange={(e) =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                text: e.target.value,
+                edited: true,
+              })
+            }
+            placeholder="Edit name / date..."
+            className="min-w-40 max-w-64 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+          />
+          <select
+            value={selectedTextOverlay.fontFamily}
+            onChange={(e) =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                fontFamily: e.target.value,
+                edited: true,
+              })
+            }
+            className="rounded-lg border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-zinc-200"
+          >
+            <option value="Georgia">Georgia</option>
+            <option value="Times New Roman">Roman</option>
+            <option value="Arial">Clean Sans</option>
+            <option value="Brush Script MT">Script</option>
+          </select>
+          <input
+            type="number"
+            min={8}
+            max={300}
+            value={selectedTextOverlay.fontSize}
+            onChange={(e) =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                fontSize: Number(e.target.value) || 36,
+                edited: true,
+              })
+            }
+            title="Font Size"
+            className="w-13 rounded-lg border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-zinc-200"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                bold: !selectedTextOverlay.bold,
+                edited: true,
+              })
+            }
+            className={`rounded p-1 ${
+              selectedTextOverlay.bold ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title="Bold"
+          >
+            <Bold className="h-3.5 w-3.5" />
+          </button>
+          <input
+            type="color"
+            value={selectedTextOverlay.color}
+            onChange={(e) =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                color: e.target.value,
+                edited: true,
+              })
+            }
+            title="Text Color"
+            className="h-6 w-6 shrink-0 cursor-pointer rounded border border-zinc-700 bg-transparent"
+          />
+          <span className="h-3.5 w-px bg-zinc-700" />
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateTextOverlay(selectedTextOverlay.id, {
+                coverBgColor: selectedTextOverlay.coverBgColor ? undefined : '#ffffff',
+                boxWidth: selectedTextOverlay.boxWidth || 0.28,
+                boxHeight: selectedTextOverlay.boxHeight || 0.08,
+              })
+            }
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+              selectedTextOverlay.coverBgColor
+                ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/50'
+                : 'text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title="Add opaque background patch to cover baked/rasterized client name or date on PSD"
+          >
+            <Eraser className="h-3 w-3" />
+            {selectedTextOverlay.coverBgColor ? 'Cover On' : 'Cover Old'}
+          </button>
+          {selectedTextOverlay.coverBgColor && (
+            <>
+              <input
+                type="color"
+                value={selectedTextOverlay.coverBgColor}
+                onChange={(e) =>
+                  onUpdateTextOverlay(selectedTextOverlay.id, {
+                    coverBgColor: e.target.value,
+                  })
+                }
+                title="Cover Patch Color"
+                className="h-6 w-6 shrink-0 cursor-pointer rounded border border-zinc-700 bg-transparent"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setEyedropperTextId((cur) =>
+                    cur === selectedTextOverlay.id ? null : selectedTextOverlay.id
+                  )
+                }
+                className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                  eyedropperTextId === selectedTextOverlay.id
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                }`}
+                title="Click anywhere on the sheet background to match its color"
+              >
+                <Pipette className="h-3 w-3" />
+                {eyedropperTextId === selectedTextOverlay.id ? 'Click Sheet...' : 'Pick Bg'}
+              </button>
+            </>
+          )}
+          {selectedTextOverlay.imageFile && selectedTextOverlay.edited && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateTextOverlay(selectedTextOverlay.id, {
+                  text: selectedTextOverlay.originalText || selectedTextOverlay.text,
+                  edited: false,
+                })
+              }
+              className="rounded-full px-2 py-0.5 text-[10px] text-sky-300 hover:bg-zinc-800"
+              title="Restore original Photoshop typography"
+            >
+              Reset Font
+            </button>
+          )}
+          {onDeleteTextOverlay && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteTextOverlay(selectedTextOverlay.id);
+                onSelectText?.(null);
+              }}
+              className="rounded-full p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
+              title="Remove / hide this text from sheet"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
     </div>
