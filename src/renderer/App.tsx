@@ -658,6 +658,41 @@ export default function App() {
     if (selectedTextId === textId) setSelectedTextId(null);
   };
 
+  const handleDeleteTemplate = async (tpl: AlbumTemplate) => {
+    if (tpl.source !== 'market-psd') return;
+    if (!window.confirm(`Remove imported PSD "${tpl.name}" from your library?`)) return;
+    await albumApi.deleteTemplate(tpl.id);
+    setTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
+    setSelectedTemplateIds((prev) => {
+      if (!prev.has(tpl.id)) return prev;
+      const next = new Set(prev);
+      next.delete(tpl.id);
+      return next;
+    });
+    notify(`Removed PSD "${tpl.name}".`);
+  };
+
+  const handleBulkDeleteSelectedPsds = async () => {
+    const deletable = templates.filter(
+      (t) => t.source === 'market-psd' && selectedTemplateIds.has(t.id)
+    );
+    if (deletable.length === 0) return;
+    if (!window.confirm(`Remove ${deletable.length} selected Market PSD(s) from your library?`)) {
+      return;
+    }
+    for (const tpl of deletable) {
+      await albumApi.deleteTemplate(tpl.id);
+    }
+    const removedSet = new Set(deletable.map((t) => t.id));
+    setTemplates((prev) => prev.filter((t) => !removedSet.has(t.id)));
+    setSelectedTemplateIds((prev) => {
+      const next = new Set(prev);
+      for (const id of removedSet) next.delete(id);
+      return next;
+    });
+    notify(`Removed ${deletable.length} PSD template(s).`);
+  };
+
   const handleImportPsdFolder = async () => {
     const folder = await albumApi.pickFolder('Select Folder Containing Market PSD Templates');
     if (!folder) return;
@@ -1217,6 +1252,7 @@ export default function App() {
           onSendTemplateToPhotoshop={handleSendTemplateToPhotoshop}
           onPlacePhotoInActivePs={handlePlacePhotoInActivePs}
           onImportPsdFolder={handleImportPsdFolder}
+          onDeleteTemplate={handleDeleteTemplate}
         />
       ) : (
         <>
@@ -1312,15 +1348,28 @@ export default function App() {
                   </select>
                 </div>
                 {selectedTemplateIds.size > 0 && (
-                  <div className="flex items-center justify-between rounded-lg bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
-                    <span>{selectedTemplateIds.size} template(s) selected for Auto-Design</span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTemplateIds(new Set())}
-                      className="underline"
-                    >
-                      Clear
-                    </button>
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
+                    <span>{selectedTemplateIds.size} selected</span>
+                    <div className="flex items-center gap-2">
+                      {templates.some(
+                        (t) => t.source === 'market-psd' && selectedTemplateIds.has(t.id)
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleBulkDeleteSelectedPsds()}
+                          className="font-semibold text-red-300 underline hover:text-red-200"
+                        >
+                          Remove PSDs
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTemplateIds(new Set())}
+                        className="underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1384,12 +1433,9 @@ export default function App() {
                         {tpl.source === 'market-psd' && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              await albumApi.deleteTemplate(tpl.id);
-                              setTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
-                            }}
-                            className="rounded p-1 text-zinc-600 hover:bg-red-500/15 hover:text-red-400"
-                            title="Delete imported template"
+                            onClick={() => void handleDeleteTemplate(tpl)}
+                            className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
+                            title={`Remove PSD "${tpl.name}"`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

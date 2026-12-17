@@ -1630,7 +1630,11 @@ export async function listAllTemplates(): Promise<AlbumTemplate[]> {
 }
 
 export function deleteTemplateById(templateId: string): boolean {
-  const tplDir = path.join(getTemplatesDir(), templateId);
+  const safeId = path.basename(templateId || '').trim();
+  if (!safeId || safeId !== templateId) return false;
+  const templatesRoot = path.resolve(getTemplatesDir());
+  const tplDir = path.resolve(templatesRoot, safeId);
+  if (!tplDir.startsWith(`${templatesRoot}${path.sep}`)) return false;
   if (fs.existsSync(tplDir)) {
     fs.rmSync(tplDir, { recursive: true, force: true });
     return true;
@@ -1919,6 +1923,8 @@ export async function saveSheetAsTemplate(params: {
     previewPath,
     backgroundLayerPath: bgPath,
     overlayLayerPath: overlayPath,
+    textLayers: sheet.textOverlays.length > 0 ? sheet.textOverlays : undefined,
+    textLayersSynced: 2,
     slots,
     createdAt: new Date().toISOString(),
   };
