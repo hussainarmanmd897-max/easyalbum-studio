@@ -14,8 +14,6 @@ import {
   listAccessUsers,
   loginWithCredentials,
   setRequireLoginOnLocalhost,
-  setupInitialAdminPassword,
-  submitAccessRequest,
   updateAdminPassword,
   updateMemberStatus,
   verifySessionToken,
@@ -142,6 +140,7 @@ function isInsideDataRoot(targetPath: string): boolean {
 
 let latestExportProgress: ExportProgressEvent | null = null;
 let latestPsdImportProgress: BatchPsdImportProgress | null = null;
+const failedLoginTracker = new Map<string, { count: number; resetAt: number }>();
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -178,38 +177,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (pathname === '/api/auth/setup-admin' && req.method === 'POST') {
-      const { password } = await readJsonBody<{ password: string }>(req);
-      const r = setupInitialAdminPassword(password);
-      if (!r.ok || !r.token) {
-        sendJson(res, 400, { error: r.error || 'Setup failed' });
-        return;
-      }
-      res.setHeader('Set-Cookie', buildSessionCookie(r.token));
-      sendJson(res, 200, { ok: true, role: 'admin', userName: 'Owner (Admin)' });
+    if (pathname === '/api/auth/setup-admin' || pathname === '/api/auth/request-access') {
+      sendJson(res, 403, {
+        error: 'Pre-configured password mode active. Ask the studio owner for the access password.',
+      });
       return;
     }
 
     if (pathname === '/api/auth/login' && req.method === 'POST') {
+      const clientKey = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown');
+      const now = Date.now();
+      const rec = failedLoginTracker.get(clientKey);
+      if (rec && rec.resetAt > now && rec.count >= 10) {
+        sendJson(res, 429, { error: 'Too many wrong password attempts. Please wait 1 minute.' });
+        return;
+      }
       const { name, password } = await readJsonBody<{ name?: string; password: string }>(req);
       const r = loginWithCredentials(name || '', password);
       if (!r.ok || !r.token) {
-        sendJson(res, 401, { error: r.error || 'Unauthorized' });
+        const nextCount = rec && rec.resetAt > now ? rec.count + 1 : 1;
+        failedLoginTracker.set(clientKey, { count: nextCount, resetAt: now + 60_000 });
+        sendJson(res, 401, { error: r.error || 'Incorrect password. Ask the studio owner.' });
         return;
       }
+      failedLoginTracker.delete(clientKey);
       res.setHeader('Set-Cookie', buildSessionCookie(r.token));
       sendJson(res, 200, { ok: true, role: r.role, userName: r.userName });
-      return;
-    }
-
-    if (pathname === '/api/auth/request-access' && req.method === 'POST') {
-      const body = await readJsonBody<{ name: string; password: string; note?: string }>(req);
-      const r = submitAccessRequest(body);
-      if (!r.ok) {
-        sendJson(res, 400, { error: r.error || 'Request failed' });
-        return;
-      }
-      sendJson(res, 200, { ok: true, user: r.user });
       return;
     }
 
@@ -222,7 +215,7 @@ const server = http.createServer(async (req, res) => {
     // Protect ALL API, Upload, Download & Media routes whenever online or Auth enabled
     const isProtectedPath = pathname.startsWith('/api/') || pathname === '/media';
     if (isProtectedPath && authRequired && !session) {
-      sendJson(res, 401, { error: 'Authentication required. Sign in or request access from owner.' });
+      sendJson(res, 401, { error: 'Password required. Ask the studio owner for access.' });
       return;
     }
 

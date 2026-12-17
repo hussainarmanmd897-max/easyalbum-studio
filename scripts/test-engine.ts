@@ -9,9 +9,9 @@ import { ALBUM_SIZE_PRESETS } from '../src/shared/presets';
 import { applySpotHealsToImageData } from '../src/shared/spotHeal';
 import { AlbumProject, AlbumTemplate } from '../src/shared/types';
 import {
+  PRESET_ACCESS_PASSWORD,
+  createApprovedMember,
   loginWithCredentials,
-  setupInitialAdminPassword,
-  submitAccessRequest,
   updateMemberStatus,
   verifySessionToken,
 } from '../src/main/authStore';
@@ -412,26 +412,25 @@ async function main() {
   assert(Array.isArray(installedFonts), 'Custom font registry should return array');
   console.log('   OK: Spot Heal, Batch Deduplication, Safe Delete & Font Registry verified.');
 
-  console.log('8) Verifying Online Auth Gate, Access Requests & Session Revocation...');
-  const admSetup = setupInitialAdminPassword('owner9999');
-  assert(admSetup.ok && admSetup.token, 'Admin setup should succeed once');
-  const admSess = verifySessionToken(admSetup.token);
-  assert.strictEqual(admSess?.role, 'admin');
-  const reqRes = submitAccessRequest({ name: 'Client Ravi', password: 'ravi1234', note: 'Wedding' });
-  assert(reqRes.ok && reqRes.user, 'Access request should create pending user');
-  const pendingTry = loginWithCredentials('Client Ravi', 'ravi1234');
-  assert.strictEqual(pendingTry.ok, false, 'Pending user must NOT log in before owner approval');
-  updateMemberStatus(reqRes.user!.id, 'active');
+  console.log('8) Verifying Pre-Set Online Password Auth & Instant Session Revocation...');
+  const wrongTry = loginWithCredentials('', 'wrong-pass-123');
+  assert.strictEqual(wrongTry.ok, false, 'Wrong password must be rejected');
+  const presetTry = loginWithCredentials('', PRESET_ACCESS_PASSWORD);
+  assert(presetTry.ok && presetTry.token, 'Pre-set master password login should succeed automatically');
+  assert.strictEqual(verifySessionToken(presetTry.token)?.role, 'admin');
+
+  const addedUser = createApprovedMember({ name: 'Client Ravi', password: 'ravi1234', note: 'Wedding' });
+  assert(addedUser.ok && addedUser.user, 'Owner pre-approved user creation should succeed');
   const approvedTry = loginWithCredentials('Client Ravi', 'ravi1234');
-  assert(approvedTry.ok && approvedTry.token, 'Approved user must be able to log in');
+  assert(approvedTry.ok && approvedTry.token, 'Pre-approved user must be able to log in');
   assert.strictEqual(verifySessionToken(approvedTry.token)?.role, 'member');
-  updateMemberStatus(reqRes.user!.id, 'revoked');
+  updateMemberStatus(addedUser.user!.id, 'revoked');
   assert.strictEqual(
     verifySessionToken(approvedTry.token),
     null,
     'Revoking user must immediately invalidate existing session cookie'
   );
-  console.log('   OK: Online Auth, Request Approval & Instant Revocation verified.');
+  console.log('   OK: Pre-Set Password Auth & Instant Revocation verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

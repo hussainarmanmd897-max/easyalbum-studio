@@ -95,7 +95,7 @@ export const AccessControlModal: React.FC<AccessControlModalProps> = ({
                 Online Access &amp; Password Control
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Approve/reject people requesting online access or create passwords for allowed users
+                Pre-set password protection is active — visitors online cannot register on their own
               </p>
             </div>
           </div>
@@ -131,8 +131,8 @@ export const AccessControlModal: React.FC<AccessControlModalProps> = ({
             </div>
             {pendingUsers.length === 0 ? (
               <p className="text-[11px] text-zinc-500">
-                No pending requests right now. Anyone who visits your online link without a password
-                can submit a request here for your approval.
+                Public self-requests are disabled. Only people you give your Master Password or a
+                Pre-Allowed account below can sign in online.
               </p>
             ) : (
               <div className="space-y-2">

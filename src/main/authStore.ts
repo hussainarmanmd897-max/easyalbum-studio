@@ -32,6 +32,15 @@ export interface SessionPayload {
   exp: number;
 }
 
+/**
+ * PRE-SET ONLINE ACCESS PASSWORD
+ * Change this string (or set EASYALBUM_ADMIN_PASSWORD in Render Environment Variables).
+ * Online visitors MUST enter this password (or a user/password you explicitly created).
+ * Visitors cannot self-register or set an owner password online.
+ */
+export const PRESET_ACCESS_PASSWORD =
+  process.env.EASYALBUM_ADMIN_PASSWORD?.trim() || 'EasyAlbum@2026';
+
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
 function getAuthStorePath(): string {
@@ -92,8 +101,13 @@ function readAuthStore(): AuthStoreData {
   }
 
   const envPass = process.env.EASYALBUM_ADMIN_PASSWORD?.trim();
-  if (envPass && !data.adminPasswordHash) {
+  const desiredPreset = envPass || PRESET_ACCESS_PASSWORD;
+  if (!data.adminPasswordHash) {
+    data.adminPasswordHash = hashPassword(desiredPreset);
+    dirty = true;
+  } else if (envPass && !verifyPassword(envPass, data.adminPasswordHash)) {
     data.adminPasswordHash = hashPassword(envPass);
+    data.adminTokenVersion = (data.adminTokenVersion || 1) + 1;
     dirty = true;
   }
 
