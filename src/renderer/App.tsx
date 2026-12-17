@@ -11,6 +11,7 @@ import {
   Columns2,
   Copy,
   Download,
+  Eraser,
   ExternalLink,
   Eye,
   FileCode2,
@@ -77,6 +78,7 @@ export default function App() {
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const [replaceBoxMode, setReplaceBoxMode] = useState(false);
   const [customFonts, setCustomFonts] = useState<CustomFontItem[]>([]);
 
   // Selections for EasyAlbum batch conversion
@@ -1016,6 +1018,8 @@ export default function App() {
         e.preventDefault();
         handleUpdatePlacement(selectedSlotId, { photoId: null });
         notify('Cleared photo from frame (Ctrl+Z to undo).');
+      } else if (e.key === 'Escape' && replaceBoxMode) {
+        setReplaceBoxMode(false);
       } else if (e.key === 'ArrowLeft' && activeSheetIndex > 0) {
         setActiveSheetId(activeProject.sheets[activeSheetIndex - 1].id);
       } else if (e.key === 'ArrowRight' && activeSheetIndex >= 0 && activeSheetIndex < activeProject.sheets.length - 1) {
@@ -1682,28 +1686,39 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      setMobilePane('canvas');
+                      setReplaceBoxMode((v) => !v);
+                    }}
+                    className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      replaceBoxMode
+                        ? 'border-sky-300 bg-sky-500 text-zinc-950'
+                        : 'border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                    }`}
+                    title="Click or drag a box over baked PSD text like 'THE NEW ROYALS' to cover & change it"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    {replaceBoxMode ? 'Draw Box Over Text...' : 'Replace Baked Text'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplaceBoxMode(false);
                       setInspectorTab('sheet');
                       setMobilePane('edit');
                       if (activeSheet.textOverlays.length > 0) {
                         setSelectedSlotId(null);
                         setSelectedTextId(activeSheet.textOverlays[0].id);
                       } else {
-                        void handleAddTextOverlay('Client Name & Date', {
-                          coverBgColor: '#ffffff',
-                          color: '#18181b',
-                          boxWidth: 0.28,
-                          boxHeight: 0.08,
-                          fontSize: 46,
-                        });
+                        setReplaceBoxMode(true);
                       }
                     }}
-                    className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
-                    title="Edit existing PSD text or cover/replace baked client names & dates"
+                    className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-sky-400 hover:text-sky-200"
+                    title="Open extracted PSD text list"
                   >
                     <Type className="h-3.5 w-3.5 text-sky-400" />
                     {activeSheet.textOverlays.length > 0
                       ? `Edit Text (${activeSheet.textOverlays.length})`
-                      : 'Edit / Replace Text'}
+                      : '+ Text'}
                   </button>
                   <button
                     type="button"
@@ -1747,6 +1762,11 @@ export default function App() {
                 selectedTextId={selectedTextId}
                 customFonts={customFonts}
                 showGuides={showGuides}
+                replaceBoxMode={replaceBoxMode}
+                onCancelReplaceBox={() => setReplaceBoxMode(false)}
+                onCreateTextAtBox={(patch) => {
+                  void handleAddTextOverlay(patch.text, patch);
+                }}
                 onSelectSlot={(id) => {
                   setSelectedSlotId(id);
                   if (id) setSelectedTextId(null);
@@ -1808,6 +1828,11 @@ export default function App() {
           customFonts={customFonts}
           onUploadCustomFonts={() => void handleUploadCustomFonts()}
           onDeleteCustomFont={(fn) => void handleDeleteCustomFont(fn)}
+          replaceBoxMode={replaceBoxMode}
+          onStartReplaceBox={() => {
+            setMobilePane('canvas');
+            setReplaceBoxMode((v) => !v);
+          }}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
           isDesignLocked={activeTemplate?.source === 'market-psd'}

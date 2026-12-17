@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ClipboardCopy,
   ClipboardPaste,
@@ -124,6 +124,8 @@ interface PhotoEditorInspectorProps {
   customFonts?: CustomFontItem[];
   onUploadCustomFonts?: () => void;
   onDeleteCustomFont?: (fileName: string) => void;
+  replaceBoxMode?: boolean;
+  onStartReplaceBox?: () => void;
   activeTab?: 'photo' | 'frame' | 'sheet';
   onTabChange?: (tab: 'photo' | 'frame' | 'sheet') => void;
   isDesignLocked?: boolean;
@@ -170,6 +172,8 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   customFonts = [],
   onUploadCustomFonts,
   onDeleteCustomFont,
+  replaceBoxMode = false,
+  onStartReplaceBox,
   activeTab: controlledTab,
   onTabChange,
   isDesignLocked = false,
@@ -181,6 +185,12 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
     setInternalTab(next);
     onTabChange?.(next);
   };
+
+  useEffect(() => {
+    if (!selectedTextId || tab !== 'sheet') return;
+    const el = document.getElementById(`inspector-txt-${selectedTextId}`);
+    if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [selectedTextId, tab]);
 
   const adj = selectedPlacement?.adjustments || DEFAULT_ADJUSTMENTS;
 
@@ -882,20 +892,28 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      onAddTextOverlay('Client Name & Date', {
-                        coverBgColor: '#ffffff',
-                        color: '#18181b',
-                        boxWidth: 0.28,
-                        boxHeight: 0.08,
-                        fontSize: 46,
-                      })
-                    }
-                    className="flex items-center gap-1 rounded bg-sky-500/20 px-2 py-1 text-[10px] font-bold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
-                    title="Drop an opaque cover patch over baked client names/dates and type new text"
+                    onClick={() => {
+                      if (onStartReplaceBox) {
+                        onStartReplaceBox();
+                      } else {
+                        onAddTextOverlay('Client Name & Date', {
+                          coverBgColor: '#ffffff',
+                          color: '#18181b',
+                          boxWidth: 0.28,
+                          boxHeight: 0.08,
+                          fontSize: 46,
+                        });
+                      }
+                    }}
+                    className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-bold ring-1 transition ${
+                      replaceBoxMode
+                        ? 'bg-sky-500 text-zinc-950 ring-sky-300'
+                        : 'bg-sky-500/20 text-sky-200 ring-sky-400/40 hover:bg-sky-500/30'
+                    }`}
+                    title="Drag a box directly over any baked text (like 'THE NEW ROYALS') to cover & replace it automatically"
                   >
                     <Eraser className="h-3 w-3" />
-                    Replace Baked
+                    {replaceBoxMode ? 'Draw Box on Sheet...' : 'Replace Baked'}
                   </button>
                   <button
                     type="button"
@@ -968,6 +986,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
               const isSelectedText = selectedTextId === txt.id;
               return (
               <div
+                id={`inspector-txt-${txt.id}`}
                 key={txt.id}
                 onClick={() => onSelectText?.(txt.id)}
                 className={`space-y-2 rounded-xl border bg-zinc-950/60 p-2.5 transition ${

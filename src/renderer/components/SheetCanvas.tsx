@@ -37,6 +37,9 @@ interface SheetCanvasProps {
   selectedTextId?: string | null;
   customFonts?: CustomFontItem[];
   showGuides: boolean;
+  replaceBoxMode?: boolean;
+  onCancelReplaceBox?: () => void;
+  onCreateTextAtBox?: (patch: Partial<TextOverlay>) => void;
   onSelectSlot: (slotId: string | null) => void;
   onSelectText?: (textId: string | null) => void;
   onPickPhotoForSlot: (slotId: string) => void;
@@ -77,6 +80,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   selectedTextId,
   customFonts = [],
   showGuides,
+  replaceBoxMode = false,
+  onCancelReplaceBox,
+  onCreateTextAtBox,
   onSelectSlot,
   onSelectText,
   onPickPhotoForSlot,
@@ -98,6 +104,12 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const [eyedropperTextId, setEyedropperTextId] = useState<string | null>(null);
   const [naturalSizes, setNaturalSizes] = useState<Record<string, { w: number; h: number }>>({});
   const [healedUrls, setHealedUrls] = useState<Record<string, string>>({});
+  const [drawBoxRect, setDrawBoxRect] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
 
   const photoMap = useMemo(
     () => new Map<string, PhotoItem>(project.photos.map((p) => [p.id, p])),
@@ -297,23 +309,19 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     return template.slots[(idx + 1) % template.slots.length].id;
   };
 
-  const handlePickSheetColorAtEvent = async (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!eyedropperTextId || !paperRef.current || !template) return;
-    e.stopPropagation();
-    const rect = paperRef.current.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-    const targetId = eyedropperTextId;
-    setEyedropperTextId(null);
-
+  const sampleSheetColorsAt = async (
+    points: Array<{ nx: number; ny: number }>
+  ): Promise<{ bgHex: string; inkHex: string }> => {
+    const fallback = { bgHex: '#ffffff', inkHex: '#18181b' };
+    if (!template || points.length === 0) return fallback;
     try {
-      const sampleW = 300;
+      const sampleW = 360;
       const sampleH = Math.max(80, Math.round((canvasH / Math.max(1, canvasW)) * sampleW));
       const c = document.createElement('canvas');
       c.width = sampleW;
       c.height = sampleH;
       const ctx = c.getContext('2d');
-      if (!ctx) return;
+      if (!ctx) return fallback;
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, sampleW, sampleH);
       const loadImg = (src: string) =>
@@ -326,30 +334,95 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         });
       if (template.backgroundLayerPath) {
         try {
-          const bgIm = await loadImg(mediaUrl(template.backgroundLayerPath));
-          ctx.drawImage(bgIm, 0, 0, sampleW, sampleH);
+          ctx.drawImage(await loadImg(mediaUrl(template.backgroundLayerPath)), 0, 0, sampleW, sampleH);
         } catch {
           // ignore
         }
       }
       if (template.overlayLayerPath) {
         try {
-          const ovIm = await loadImg(mediaUrl(template.overlayLayerPath));
-          ctx.drawImage(ovIm, 0, 0, sampleW, sampleH);
+          ctx.drawImage(await loadImg(mediaUrl(template.overlayLayerPath)), 0, 0, sampleW, sampleH);
         } catch {
           // ignore
         }
       }
-      const px = Math.min(sampleW - 1, Math.max(0, Math.round(nx * sampleW)));
-      const py = Math.min(sampleH - 1, Math.max(0, Math.round(ny * sampleH)));
-      const d = ctx.getImageData(px, py, 1, 1).data;
-      const hex = `#${[d[0], d[1], d[2]]
-        .map((v) => v.toString(16).padStart(2, '0'))
-        .join('')}`;
-      onUpdateTextOverlay?.(targetId, { coverBgColor: hex });
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      for (const pt of points) {
+        const px = Math.min(sampleW - 1, Math.max(0, Math.round(pt.nx * sampleW)));
+        const py = Math.min(sampleH - 1, Math.max(0, Math.round(pt.ny * sampleH)));
+        const d = ctx.getImageData(px, py, 1, 1).data;
+        rSum += d[0];
+        gSum += d[1];
+        bSum += d[2];
+      }
+      const r = Math.round(rSum / points.length);
+      const g = Math.round(gSum / points.length);
+      const b = Math.round(bSum / points.length);
+      const bgHex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      return { bgHex, inkHex: lum < 145 ? '#ffffff' : '#18181b' };
     } catch {
-      // Fallback safely if canvas read fails
+      return fallback;
     }
+  };
+
+  const handlePickSheetColorAtEvent = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!eyedropperTextId || !paperRef.current) return;
+    e.stopPropagation();
+    const rect = paperRef.current.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const targetId = eyedropperTextId;
+    setEyedropperTextId(null);
+    const { bgHex } = await sampleSheetColorsAt([{ nx, ny }]);
+    onUpdateTextOverlay?.(targetId, { coverBgColor: bgHex });
+  };
+
+  const finalizeReplaceBox = async (rect: { x1: number; y1: number; x2: number; y2: number }) => {
+    setDrawBoxRect(null);
+    onCancelReplaceBox?.();
+    if (!onCreateTextAtBox) return;
+
+    const minX = Math.min(rect.x1, rect.x2);
+    const maxX = Math.max(rect.x1, rect.x2);
+    const minY = Math.min(rect.y1, rect.y2);
+    const maxY = Math.max(rect.y1, rect.y2);
+    const dragged = maxX - minX > 0.02 || maxY - minY > 0.02;
+
+    const bw = dragged ? Math.max(0.05, Math.min(0.85, maxX - minX)) : 0.16;
+    const bh = dragged ? Math.max(0.03, Math.min(0.5, maxY - minY)) : 0.075;
+    const cx = Math.max(0.04, Math.min(0.96, dragged ? (minX + maxX) / 2 : rect.x1));
+    const cy = Math.max(0.04, Math.min(0.96, dragged ? (minY + maxY) / 2 : rect.y1));
+    const bx = Math.max(0, cx - bw / 2);
+    const by = Math.max(0, cy - bh / 2);
+
+    // Sample slightly outside left, right, top & bottom border of box to match ribbon/paper seamlessly
+    const padX = 0.008;
+    const padY = 0.008;
+    const { bgHex, inkHex } = await sampleSheetColorsAt([
+      { nx: Math.max(0, bx - padX), ny: cy },
+      { nx: Math.min(1, bx + bw + padX), ny: cy },
+      { nx: cx, ny: Math.max(0, by - padY) },
+      { nx: cx, ny: Math.min(1, by + bh + padY) },
+    ]);
+
+    const fontSize = Math.max(24, Math.min(180, Math.round(bh * 3600 * 0.42)));
+    onCreateTextAtBox({
+      text: 'Client Name',
+      x: Number(cx.toFixed(4)),
+      y: Number(cy.toFixed(4)),
+      boxX: Number(bx.toFixed(4)),
+      boxY: Number(by.toFixed(4)),
+      boxWidth: Number(bw.toFixed(4)),
+      boxHeight: Number(bh.toFixed(4)),
+      coverBgColor: bgHex,
+      color: inkHex,
+      fontSize,
+      edited: true,
+    });
+    setTimeout(() => quickTextInputRef.current?.focus(), 60);
   };
 
   const selectedTextOverlay = selectedTextId
@@ -900,7 +973,61 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             )}
           </div>
         )}
+
+        {/* 6. Interactive Drag-to-Replace Baked Text Overlay */}
+        {replaceBoxMode && (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (!paperRef.current) return;
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              const rect = paperRef.current.getBoundingClientRect();
+              const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+              setDrawBoxRect({ x1: nx, y1: ny, x2: nx, y2: ny });
+            }}
+            onPointerMove={(e) => {
+              if (!drawBoxRect || !paperRef.current) return;
+              const rect = paperRef.current.getBoundingClientRect();
+              const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+              setDrawBoxRect((prev) => (prev ? { ...prev, x2: nx, y2: ny } : null));
+            }}
+            onPointerUp={() => {
+              if (drawBoxRect) void finalizeReplaceBox(drawBoxRect);
+            }}
+            className="absolute inset-0 z-30 cursor-crosshair bg-sky-950/15 touch-none"
+          >
+            {drawBoxRect && (
+              <div
+                style={{
+                  left: `${Math.min(drawBoxRect.x1, drawBoxRect.x2) * 100}%`,
+                  top: `${Math.min(drawBoxRect.y1, drawBoxRect.y2) * 100}%`,
+                  width: `${Math.abs(drawBoxRect.x2 - drawBoxRect.x1) * 100}%`,
+                  height: `${Math.abs(drawBoxRect.y2 - drawBoxRect.y1) * 100}%`,
+                }}
+                className="pointer-events-none absolute border-2 border-dashed border-amber-400 bg-amber-400/20"
+              />
+            )}
+          </div>
+        )}
       </div>
+
+      {replaceBoxMode && (
+        <div className="absolute top-3 left-1/2 z-30 flex max-w-[95%] -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/60 bg-zinc-900/95 px-4 py-1.5 text-xs font-semibold text-sky-200 shadow-2xl">
+          <Eraser className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+          <span>
+            Click or drag a box right over &ldquo;THE NEW ROYALS&rdquo; or any text to replace it
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelReplaceBox?.()}
+            className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
 
       {/* Floating Quick-Edit & Crop Bar for Selected Filled Frame */}
       {selectedSlotId && selectedSlotHasPhoto && selectedSlotPlacement && (
