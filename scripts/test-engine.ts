@@ -24,6 +24,7 @@ import {
   importMarketPsdTemplate,
   initAgPsdCanvas,
   inspectMarketPsd,
+  redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
   updateTemplateMeta,
 } from '../src/main/psdEngine';
@@ -439,6 +440,156 @@ async function main() {
     'Revoking user must immediately invalidate existing session cookie'
   );
   console.log('   OK: Pre-Set Password Auth & Instant Revocation verified.');
+
+  console.log('9) Verifying Hybrid Overlapping Market PSD Detection (clipped + masked couple + masked group + Re-Scan)...');
+  const hW = 1800;
+  const hH = 600;
+  const hComp = createCanvas(hW, hH);
+  hComp.getContext('2d').fillStyle = '#241824';
+  hComp.getContext('2d').fillRect(0, 0, hW, hH);
+
+  const hBg = createCanvas(hW, hH);
+  hBg.getContext('2d').fillStyle = '#241824';
+  hBg.getContext('2d').fillRect(0, 0, hW, hH);
+
+  const heart1Base = createCanvas(360, 360);
+  heart1Base.getContext('2d').fillStyle = '#ffffff';
+  heart1Base.getContext('2d').fillRect(0, 0, 360, 360);
+  const heart1Demo = createCanvas(360, 360);
+  heart1Demo.getContext('2d').fillStyle = '#60a5fa';
+  heart1Demo.getContext('2d').fillRect(0, 0, 360, 360);
+
+  const heart2Base = createCanvas(360, 360);
+  heart2Base.getContext('2d').fillStyle = '#ffffff';
+  heart2Base.getContext('2d').fillRect(0, 0, 360, 360);
+  const heart2Demo = createCanvas(360, 360);
+  heart2Demo.getContext('2d').fillStyle = '#f472b6';
+  heart2Demo.getContext('2d').fillRect(0, 0, 360, 360);
+
+  // Masked Group photo slot (no clipping: true)
+  const brideChild = createCanvas(360, 500);
+  brideChild.getContext('2d').fillStyle = '#e11d48';
+  brideChild.getContext('2d').fillRect(0, 0, 360, 500);
+  const brideGroupMask = createCanvas(360, 500);
+  const bmg = brideGroupMask.getContext('2d');
+  bmg.fillStyle = '#ffffff';
+  bmg.beginPath();
+  bmg.arc(180, 250, 160, 0, Math.PI * 2);
+  bmg.fill();
+
+  // Unclipped Masked Couple hero portrait on right half (overlapping decor & accent)
+  const couplePhoto = createCanvas(780, 560);
+  couplePhoto.getContext('2d').fillStyle = '#f59e0b';
+  couplePhoto.getContext('2d').fillRect(0, 0, 780, 560);
+  const coupleMask = createCanvas(780, 560);
+  coupleMask.getContext('2d').fillStyle = '#ffffff';
+  coupleMask.getContext('2d').fillRect(20, 10, 740, 540);
+
+  // Overlapping non-slot graphic layers (cyan accent block + bokeh + top floral)
+  const accentRect = createCanvas(160, 220);
+  accentRect.getContext('2d').fillStyle = '#06b6d4';
+  accentRect.getContext('2d').fillRect(0, 0, 160, 220);
+
+  const bokehOverlay = createCanvas(500, 400);
+  bokehOverlay.getContext('2d').fillStyle = 'rgba(255, 220, 130, 0.35)';
+  bokehOverlay.getContext('2d').fillRect(0, 0, 500, 400);
+
+  const hybridPsd: Psd = {
+    width: hW,
+    height: hH,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: hComp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Background', left: 0, top: 0, right: hW, bottom: hH, canvas: hBg as unknown as HTMLCanvasElement },
+      { name: 'Heart 1', left: 80, top: 80, right: 440, bottom: 440, canvas: heart1Base as unknown as HTMLCanvasElement },
+      { name: 'Sample 1', left: 80, top: 80, right: 440, bottom: 440, clipping: true, canvas: heart1Demo as unknown as HTMLCanvasElement },
+      { name: 'Heart 2', left: 240, top: 180, right: 600, bottom: 540, canvas: heart2Base as unknown as HTMLCanvasElement },
+      { name: 'Sample 2', left: 240, top: 180, right: 600, bottom: 540, clipping: true, canvas: heart2Demo as unknown as HTMLCanvasElement },
+      {
+        name: 'Bride Cutout Group',
+        mask: { left: 540, top: 40, right: 900, bottom: 540, defaultColor: 0, canvas: brideGroupMask as unknown as HTMLCanvasElement },
+        children: [
+          { name: 'DSC_8842', left: 540, top: 40, right: 900, bottom: 540, canvas: brideChild as unknown as HTMLCanvasElement },
+        ],
+      },
+      {
+        name: 'Layer 12',
+        left: 940,
+        top: 20,
+        right: 1720,
+        bottom: 580,
+        canvas: couplePhoto as unknown as HTMLCanvasElement,
+        mask: { left: 940, top: 20, right: 1720, bottom: 580, defaultColor: 0, canvas: coupleMask as unknown as HTMLCanvasElement },
+      },
+      {
+        name: 'Accent Block',
+        left: 900,
+        top: 120,
+        right: 1060,
+        bottom: 340,
+        vectorFill: { type: 'color', color: { r: 6, g: 182, b: 212 } },
+        canvas: accentRect as unknown as HTMLCanvasElement,
+      },
+      {
+        name: 'Bokeh Glow',
+        left: 980,
+        top: 50,
+        right: 1480,
+        bottom: 450,
+        blendMode: 'screen',
+        canvas: bokehOverlay as unknown as HTMLCanvasElement,
+      },
+      {
+        name: '1 Days to go',
+        left: 840,
+        top: 40,
+        right: 1120,
+        bottom: 120,
+        text: { text: '1 Days to go' },
+      },
+    ],
+  };
+
+  const hybridPsdPath = path.join(tmpDir, 'hybrid_12x36.psd');
+  fs.writeFileSync(hybridPsdPath, Buffer.from(writePsdBuffer(hybridPsd)));
+
+  const hybridInspection = await inspectMarketPsd(hybridPsdPath);
+  const autoHybridNames = hybridInspection.layers
+    .filter((l) => l.autoDetectedSlot)
+    .map((l) => l.name);
+  assert(autoHybridNames.includes('Heart 1'), `Missing Heart 1 in ${autoHybridNames.join(', ')}`);
+  assert(autoHybridNames.includes('Heart 2'), `Missing Heart 2 in ${autoHybridNames.join(', ')}`);
+  assert(autoHybridNames.includes('Bride Cutout Group'), `Missing Bride Cutout Group in ${autoHybridNames.join(', ')}`);
+  assert(autoHybridNames.includes('Layer 12'), `Missing unclipped masked Couple layer (Layer 12) in ${autoHybridNames.join(', ')}`);
+  assert(!autoHybridNames.includes('Background'), 'Must NOT detect Background as slot');
+  assert(!autoHybridNames.includes('Accent Block'), 'Must NOT detect solid vectorFill Accent Block as slot');
+  assert(!autoHybridNames.includes('Bokeh Glow'), 'Must NOT detect screen Bokeh Glow overlay as slot');
+  assert(!autoHybridNames.includes('1 Days to go'), 'Must NOT detect Text layer as slot');
+
+  // Import with only 2 slots initially (simulating older buggy import), then test redetectTemplateSlotsInPlace
+  const partialImported = await importMarketPsdTemplate({
+    sourcePsdPath: hybridPsdPath,
+    name: 'Template 3',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: hybridInspection.layers
+      .filter((l) => l.name === 'Heart 1' || l.name === 'Heart 2')
+      .map((l) => l.id),
+  });
+  assert.strictEqual(partialImported.slots.length, 2);
+
+  const rescanned = await redetectTemplateSlotsInPlace(partialImported.id);
+  assert(rescanned !== null, 'redetectTemplateSlotsInPlace should return updated template');
+  assert.strictEqual(
+    rescanned!.slots.length,
+    4,
+    `Expected Re-Scan to find all 4 hybrid slots, got ${rescanned!.slots.length}: ${rescanned!.slots.map((s) => s.name).join(', ')}`
+  );
+  const groupMaskFile = rescanned!.slots.find((s) => s.name === 'Bride Cutout Group')?.maskFile;
+  assert(groupMaskFile && fs.existsSync(path.join(path.dirname(rescanned!.psdFilePath), groupMaskFile)), 'Group slot must generate mask-slot PNG');
+  console.log('   OK: Hybrid Overlapping Market PSD Detection & Re-Scan verified (4/4 slots detected).');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

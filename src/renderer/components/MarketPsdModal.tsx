@@ -559,7 +559,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                   <div className="max-h-56 divide-y divide-zinc-800/70 overflow-y-auto">
                     {[...inspection.layers].reverse().map((layer) => {
                       const checked = selectedSlotIds.has(layer.id);
-                      const disabled = layer.isGroup || layer.width <= 4 || layer.height <= 4;
+                      const disabled = layer.width <= 4 || layer.height <= 4;
                       return (
                         <button
                           key={layer.id}

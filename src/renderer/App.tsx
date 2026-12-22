@@ -25,6 +25,7 @@ import {
   Pencil,
   Plus,
   Redo2,
+  RefreshCw,
   Save,
   Settings,
   Shield,
@@ -1027,6 +1028,37 @@ export default function App() {
     [notify]
   );
 
+  const handleRedetectTemplateSlots = useCallback(
+    async (tpl: AlbumTemplate) => {
+      try {
+        const updated = await albumApi.redetectTemplateSlots(tpl.id);
+        if (!updated) {
+          notify('Could not find original PSD file to re-scan.');
+          return;
+        }
+        setTemplates((prev) => prev.map((x) => (x.id === tpl.id ? updated : x)));
+        const proj = activeProjectRef.current;
+        if (proj && proj.sheets.some((s) => s.templateId === tpl.id)) {
+          const nextSheets = proj.sheets.map((s) => {
+            if (s.templateId !== tpl.id) return s;
+            const merged = createEmptyPlacements(updated);
+            for (const slot of updated.slots) {
+              if (s.placements[slot.id]) {
+                merged[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+              }
+            }
+            return { ...s, placements: merged };
+          });
+          await persistProject({ ...proj, sheets: nextSheets });
+        }
+        notify(`Re-scanned "${updated.name}" — found ${updated.slots.length} photo frame(s).`);
+      } catch (err) {
+        notify(`Slot re-scan failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [persistProject, notify]
+  );
+
   const handleChangeTemplateCategory = useCallback(
     async (tpl: AlbumTemplate, occasion: OccasionCategory, categoryLabel: string) => {
       const updated = await albumApi.updateTemplateMeta({
@@ -1543,6 +1575,7 @@ export default function App() {
           onDeleteFont={(fn) => void handleDeleteCustomFont(fn)}
           onRenameTemplate={(tpl, name) => void handleRenameTemplate(tpl, name)}
           onChangeTemplateCategory={(tpl, occ, lbl) => void handleChangeTemplateCategory(tpl, occ, lbl)}
+          onRedetectSlots={(tpl) => handleRedetectTemplateSlots(tpl)}
           onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
           onUseTemplateWithText={(tpl, texts, target) => void handleUseTemplateWithText(tpl, texts, target)}
         />
@@ -1739,14 +1772,24 @@ export default function App() {
                             <Pencil className="h-3 w-3" />
                           </button>
                           {tpl.source === 'market-psd' && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteTemplate(tpl)}
-                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
-                              title={`Remove PSD "${tpl.name}"`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleRedetectTemplateSlots(tpl)}
+                                className="rounded p-1 text-zinc-400 hover:bg-emerald-500/15 hover:text-emerald-300"
+                                title={`Re-scan PSD photo slots in "${tpl.name}"`}
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteTemplate(tpl)}
+                                className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
+                                title={`Remove PSD "${tpl.name}"`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>

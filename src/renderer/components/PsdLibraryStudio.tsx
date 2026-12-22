@@ -8,6 +8,7 @@ import {
   Layers,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -41,6 +42,7 @@ interface PsdLibraryStudioProps {
     occasion: OccasionCategory,
     categoryLabel: string
   ) => void;
+  onRedetectSlots?: (tpl: AlbumTemplate) => Promise<void> | void;
   onDeleteTemplate: (tpl: AlbumTemplate) => void;
   onUseTemplateWithText: (
     tpl: AlbumTemplate,
@@ -61,9 +63,11 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
   onDeleteFont,
   onRenameTemplate,
   onChangeTemplateCategory,
+  onRedetectSlots,
   onDeleteTemplate,
   onUseTemplateWithText,
 }) => {
+  const [rescanningId, setRescanningId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [newCatOpen, setNewCatOpen] = useState(false);
@@ -556,6 +560,25 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {onRedetectSlots && selectedTpl.source === 'market-psd' && (
+                    <button
+                      type="button"
+                      disabled={rescanningId === selectedTpl.id}
+                      onClick={async () => {
+                        setRescanningId(selectedTpl.id);
+                        try {
+                          await onRedetectSlots(selectedTpl);
+                        } finally {
+                          setRescanningId(null);
+                        }
+                      }}
+                      title="Re-scan PSD layers to detect missing masked/overlapping couple or portrait photo slots"
+                      className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${rescanningId === selectedTpl.id ? 'animate-spin' : ''}`} />
+                      {rescanningId === selectedTpl.id ? 'Scanning...' : 'Re-Scan Slots'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setReplaceBoxMode((v) => !v)}

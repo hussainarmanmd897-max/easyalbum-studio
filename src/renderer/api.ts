@@ -290,6 +290,11 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
+  redetectTemplateSlots: (templateId, overrideSelectedLayerIds) =>
+    apiFetch('/api/templates/redetect-slots', {
+      method: 'POST',
+      body: JSON.stringify({ templateId, overrideSelectedLayerIds }),
+    }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>
     apiFetch('/api/fonts/install', {

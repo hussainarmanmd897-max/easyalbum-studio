@@ -54,6 +54,7 @@ import {
   ImportMarketPsdParams,
   inspectMarketPsd,
   listAllTemplates,
+  redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
   updateTemplateMeta,
 } from './psdEngine';
@@ -215,6 +216,13 @@ ipcMain.handle(
   'templates:updateMeta',
   (_e, params: { templateId: string; name?: string; categoryLabel?: string; occasion?: OccasionCategory }) => {
     return updateTemplateMeta(params);
+  }
+);
+
+ipcMain.handle(
+  'templates:redetectSlots',
+  (_e, templateId: string, overrideSelectedLayerIds?: string[]) => {
+    return redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds);
   }
 );
 

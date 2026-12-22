@@ -48,6 +48,7 @@ import {
   importMarketPsdTemplate,
   inspectMarketPsd,
   listAllTemplates,
+  redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
   updateTemplateMeta,
 } from '../main/psdEngine';
@@ -501,6 +502,15 @@ const server = http.createServer(async (req, res) => {
         occasion?: OccasionCategory;
       }>(req);
       sendJson(res, 200, updateTemplateMeta(body));
+      return;
+    }
+    if (pathname === '/api/templates/redetect-slots' && req.method === 'POST') {
+      const { templateId, overrideSelectedLayerIds } = await readJsonBody<{
+        templateId: string;
+        overrideSelectedLayerIds?: string[];
+      }>(req);
+      const updated = await redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds);
+      sendJson(res, 200, updated);
       return;
     }
     if (pathname === '/api/fonts' && req.method === 'GET') {
