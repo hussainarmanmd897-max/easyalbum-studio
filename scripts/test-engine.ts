@@ -730,7 +730,40 @@ async function main() {
   );
   assert(!t5AutoNames.includes('Center Blue Splash'), 'Solid color Center Blue Splash must NOT be detected as slot');
   assert(!t5AutoNames.includes('Background'), 'Full Background must NOT be detected as slot');
-  console.log('   OK: Brush-Masked Photographic Portrait Detection verified (2/2 photo slots, 0 false splashes).');
+  // Verify photo clipped onto 100% full-canvas Background + edge-preserving right-cover mask
+  const clippedBgPsd: Psd = {
+    width: t5W,
+    height: t5H,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: t5Comp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Full Base', left: 0, top: 0, right: t5W, bottom: t5H, canvas: t5Bg as unknown as HTMLCanvasElement },
+      { name: 'Girl Clipped To Full', left: 780, top: 0, right: 1780, bottom: 590, clipping: true, canvas: richBride as unknown as HTMLCanvasElement },
+    ],
+  };
+  const clippedBgPath = path.join(tmpDir, 'clipped_to_full_bg.psd');
+  fs.writeFileSync(clippedBgPath, Buffer.from(writePsdBuffer(clippedBgPsd)));
+  const clippedBgInsp = await inspectMarketPsd(clippedBgPath);
+  const clippedGirlAuto = clippedBgInsp.layers.filter((l) => l.autoDetectedSlot).map((l) => l.name);
+  assert(
+    clippedGirlAuto.includes('Girl Clipped To Full'),
+    `Photo clipped onto full-canvas Background must be auto-detected, got: ${clippedGirlAuto.join(', ')}`
+  );
+
+  // Check right-half cover frame keeps right/top/bottom trim opaque while feathering interior left seam
+  const rightCoverMaskName = customUpdated!.slots[customUpdated!.slots.length - 1].maskFile!;
+  const rightCoverMaskMeta = await sharp(path.join(path.dirname(customUpdated!.psdFilePath), rightCoverMaskName))
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const mw = rightCoverMaskMeta.info.width;
+  const mh = rightCoverMaskMeta.info.height;
+  const rightEdgeAlpha = rightCoverMaskMeta.data[(Math.floor(mh / 2) * mw + (mw - 2)) * 4 + 3];
+  const leftSeamAlpha = rightCoverMaskMeta.data[(Math.floor(mh / 2) * mw + 2) * 4 + 3];
+  assert(rightEdgeAlpha >= 250, `Expected solid outer right edge alpha >=250, got ${rightEdgeAlpha}`);
+  assert(leftSeamAlpha < 60, `Expected feathered interior left edge alpha <60, got ${leftSeamAlpha}`);
+  console.log('   OK: Brush-Masked, Full-Base-Clipped & Edge-Smart Cover Masks verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -222,6 +222,20 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
             </div>
           ) : (
             <>
+              {/* Baked Background Guidance Banner when wide PSD has only 1 detected layer */}
+              {inspection.widthPx / Math.max(1, inspection.heightPx) >= 1.8 &&
+                selectedLayerIds.size + customRects.length <= 1 && (
+                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100">
+                    <strong>Baked Photo Helper:</strong> Photoshop `.PSD` files often leave only{' '}
+                    <strong>{selectedLayerIds.size}</strong> changeable frame layer and flatten the
+                    girl/couple image into <strong>Background</strong>. If the girl/couple layer
+                    below isn&apos;t listed separately, click{' '}
+                    <strong className="text-emerald-300">+ Cover Right Photo</strong> (or{' '}
+                    <strong className="text-emerald-300">+ Cover Left Photo</strong>) below and hit{' '}
+                    <strong>Save &amp; Apply</strong>!
+                  </div>
+                )}
+
               {/* Quick Actions Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -418,6 +432,11 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
                             {layer.autoDetectedSlot && (
                               <span className="rounded bg-emerald-500/15 px-1 text-emerald-300">
                                 Auto-Detected
+                              </span>
+                            )}
+                            {layer.isPhotographic && (
+                              <span className="rounded bg-amber-500/15 px-1 text-amber-300">
+                                Photo Pixels
                               </span>
                             )}
                             {layer.isDemoClippedPhoto && (

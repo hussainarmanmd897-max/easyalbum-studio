@@ -117,6 +117,7 @@ export interface ParsedPsdLayerInfo {
   blendMode: string;
   autoDetectedSlot: boolean;
   isDemoClippedPhoto: boolean;
+  isPhotographic?: boolean;
   /** Small data URL preview of this individual layer */
   thumbnailDataUrl?: string;
 }

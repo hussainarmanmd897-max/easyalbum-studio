@@ -343,7 +343,17 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   return { bounds: tight, fillRatio, hasPixelData: true, isPhotographic };
 }
 
-function renderSoftFeatheredMaskCanvas(width: number, height: number, featherPct = 14): Canvas {
+function renderSoftFeatheredMaskCanvas(
+  width: number,
+  height: number,
+  featherPct = 14,
+  edges: { left: boolean; right: boolean; top: boolean; bottom: boolean } = {
+    left: true,
+    right: true,
+    top: true,
+    bottom: true,
+  }
+): Canvas {
   const mw = Math.max(1, Math.round(width));
   const mh = Math.max(1, Math.round(height));
   const c = createCanvas(mw, mh);
@@ -356,28 +366,35 @@ function renderSoftFeatheredMaskCanvas(width: number, height: number, featherPct
     return c;
   }
 
-  // Smooth inward feather on all four edges so baked portraits blend cleanly into any PSD backdrop
+  // Feather only requested interior edges across the full canvas so center & trim edges stay 100% opaque
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, mw, mh);
 
-  const fx = Math.max(4, Math.round(mw * pct));
-  const fy = Math.max(4, Math.round(mh * pct));
-
-  const applyEdge = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+  if (edges.left || edges.right) {
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
-    const g = ctx.createLinearGradient(x0, y0, x1, y1);
-    g.addColorStop(0, 'rgba(255,255,255,0)');
-    g.addColorStop(1, 'rgba(255,255,255,1)');
-    ctx.fillStyle = g;
-    ctx.fillRect(rx, ry, rw, rh);
+    const hg = ctx.createLinearGradient(0, 0, mw, 0);
+    hg.addColorStop(0, edges.left ? 'rgba(255,255,255,0)' : 'rgba(255,255,255,1)');
+    hg.addColorStop(Math.min(0.49, pct), 'rgba(255,255,255,1)');
+    hg.addColorStop(Math.max(0.51, 1 - pct), 'rgba(255,255,255,1)');
+    hg.addColorStop(1, edges.right ? 'rgba(255,255,255,0)' : 'rgba(255,255,255,1)');
+    ctx.fillStyle = hg;
+    ctx.fillRect(0, 0, mw, mh);
     ctx.restore();
-  };
+  }
 
-  applyEdge(0, 0, fx, 0, 0, 0, fx, mh);
-  applyEdge(mw, 0, mw - fx, 0, mw - fx, 0, fx, mh);
-  applyEdge(0, 0, 0, fy, 0, 0, mw, fy);
-  applyEdge(0, mh, 0, mh - fy, 0, mh - fy, mw, fy);
+  if (edges.top || edges.bottom) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    const vg = ctx.createLinearGradient(0, 0, 0, mh);
+    vg.addColorStop(0, edges.top ? 'rgba(255,255,255,0)' : 'rgba(255,255,255,1)');
+    vg.addColorStop(Math.min(0.49, pct), 'rgba(255,255,255,1)');
+    vg.addColorStop(Math.max(0.51, 1 - pct), 'rgba(255,255,255,1)');
+    vg.addColorStop(1, edges.bottom ? 'rgba(255,255,255,0)' : 'rgba(255,255,255,1)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, mw, mh);
+    ctx.restore();
+  }
   return c;
 }
 
@@ -828,6 +845,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   }
 
   const demoClippedIds = new Set<string>();
+  const fullBaseClippedIds = new Set<string>();
   const autoSlotIds = new Set<string>();
   const hasClippedAboveSet = new Set<string>();
   const slotBoundsList: Array<{ idx: number; path: number[]; bounds: LayerRect }> = [];
@@ -847,6 +865,11 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
         for (const cn of nextNodes) {
           demoClippedIds.add(cn.id);
         }
+      } else if (areaRatio >= 0.96) {
+        // Clipped onto a full-canvas background base: promote follower photos for Pass 1b inspection
+        for (const cn of nextNodes) {
+          fullBaseClippedIds.add(cn.id);
+        }
       }
     }
   });
@@ -859,7 +882,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       autoSlotIds.has(node.id) ||
       demoClippedIds.has(node.id) ||
       node.hiddenInTree ||
-      node.layer.clipping ||
+      (node.layer.clipping && !fullBaseClippedIds.has(node.id)) ||
       node.layer.text ||
       node.layer.adjustment ||
       node.layer.artboard
@@ -884,8 +907,15 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     const blend = (node.layer.blendMode || 'normal').toLowerCase();
     const isBlendedPhoto =
       eff.isPhotographic &&
-      eff.fillRatio >= 0.25 &&
-      (blend === 'lighten' || blend === 'screen' || blend === 'luminosity');
+      eff.fillRatio >= 0.24 &&
+      (blend === 'lighten' ||
+        blend === 'screen' ||
+        blend === 'luminosity' ||
+        blend === 'overlay' ||
+        blend === 'soft light' ||
+        blend === 'hard light' ||
+        blend === 'multiply' ||
+        blend === 'darken');
     if (blend !== 'normal' && blend !== 'pass through' && !isBlendedPhoto) return;
 
     const name = node.layer.name || '';
@@ -902,11 +932,11 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
 
     const visArea = vis.width * vis.height;
     const visAreaRatio = visArea / canvasArea;
-    if (visAreaRatio < 0.045 || visAreaRatio > 0.86) return;
+    if (visAreaRatio < 0.045 || visAreaRatio > 0.92) return;
 
     const isBottomRoot = node.depth === 0 && node.siblingIndex === 0;
     const fullSpread = vis.width >= psd.width * 0.90 && vis.height >= psd.height * 0.88;
-    if (fullSpread && (isBottomRoot || !masked)) return;
+    if (fullSpread && (isBottomRoot || (!masked && !eff.isPhotographic))) return;
 
     const aspect = vis.width / Math.max(1, vis.height);
     if (aspect < 0.14 || aspect > 7.0) return;
@@ -999,6 +1029,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       blendMode: node.layer.blendMode || 'normal',
       autoDetectedSlot: autoSlotIds.has(node.id),
       isDemoClippedPhoto: demoClippedIds.has(node.id),
+      isPhotographic: effectiveMap.get(node.id)?.isPhotographic,
       thumbnailDataUrl:
         includeThumbs || autoSlotIds.has(node.id)
           ? renderLayerThumbnailDataUrl(node.layer, 48)
@@ -1393,7 +1424,12 @@ async function extractAndWritePsdTemplateAssets(params: {
     const featherPct = crect.featherPct ?? 14;
     const slotId = `slot-${slotNum}`;
     const maskScale = Math.min(1800 / Math.max(1, rw), 1);
-    const softMask = renderSoftFeatheredMaskCanvas(rw * maskScale, rh * maskScale, featherPct);
+    const softMask = renderSoftFeatheredMaskCanvas(rw * maskScale, rh * maskScale, featherPct, {
+      left: rx > 8,
+      right: rx + rw < psd.width - 8,
+      top: ry > 8,
+      bottom: ry + rh < psd.height - 8,
+    });
     const maskFileName = `mask-${slotId}.png`;
     await canvasToSharp(softMask)
       .png({ compressionLevel: 1 })
