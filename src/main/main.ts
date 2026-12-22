@@ -55,6 +55,7 @@ import {
   inspectExistingTemplatePsd,
   inspectMarketPsd,
   listAllTemplates,
+  redetectAllMarketPsds,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
   updateTemplateMeta,
@@ -233,6 +234,10 @@ ipcMain.handle(
     return redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds, customRects);
   }
 );
+
+ipcMain.handle('templates:redetectAll', () => {
+  return redetectAllMarketPsds();
+});
 
 ipcMain.handle('fonts:list', () => registerAllCustomFonts());
 ipcMain.handle('fonts:install', (_e, filePaths: string[]) => installCustomFontFiles(filePaths));

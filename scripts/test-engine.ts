@@ -710,7 +710,7 @@ async function main() {
         top: 10,
         right: 1760,
         bottom: 590,
-        blendMode: 'lighten',
+        blendMode: 'normal',
         canvas: richBride as unknown as HTMLCanvasElement,
       },
       { name: 'Blue Brush Left', left: 60, top: 40, right: 860, bottom: 560, canvas: heart1Base as unknown as HTMLCanvasElement },

@@ -11,8 +11,9 @@ import {
 } from 'ag-psd';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
-import { ALBUM_SIZE_PRESETS, getOrientation, matchNearestSizePreset } from '../shared/presets';
+import { ALBUM_SIZE_PRESETS, DEFAULT_ADJUSTMENTS, getOrientation, matchNearestSizePreset } from '../shared/presets';
 import {
+  AlbumProject,
   AlbumSheet,
   AlbumTemplate,
   BatchPsdImportProgress,
@@ -20,10 +21,11 @@ import {
   OccasionCategory,
   ParsedPsdInspection,
   ParsedPsdLayerInfo,
+  SlotPlacement,
   TemplateSlot,
   TextOverlay,
 } from '../shared/types';
-import { getTemplatesDir } from './paths';
+import { getProjectsDir, getTemplatesDir } from './paths';
 
 let canvasInitialized = false;
 
@@ -103,10 +105,14 @@ function layerIdFromPath(p: number[]): string {
   return `L-${p.join('.')}`;
 }
 
-function isLikelySlotName(name: string): boolean {
-  return /(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded|smart|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|dsc|mg)[_-]?\d*\b|^layer\s*\d+/i.test(
+function isExplicitPhotoSlotName(name: string): boolean {
+  return /(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded|smart|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|dsc|mg)[_-]?\d*\b/i.test(
     name.trim()
   );
+}
+
+function isLikelySlotName(name: string): boolean {
+  return isExplicitPhotoSlotName(name) || /^layer\s*\d+/i.test(name.trim());
 }
 
 function isLikelyNonSlotName(name: string): boolean {
@@ -905,21 +911,10 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
 
     const eff = effectiveMap.get(node.id)!;
     const blend = (node.layer.blendMode || 'normal').toLowerCase();
-    const isBlendedPhoto =
-      eff.isPhotographic &&
-      eff.fillRatio >= 0.24 &&
-      (blend === 'lighten' ||
-        blend === 'screen' ||
-        blend === 'luminosity' ||
-        blend === 'overlay' ||
-        blend === 'soft light' ||
-        blend === 'hard light' ||
-        blend === 'multiply' ||
-        blend === 'darken');
-    if (blend !== 'normal' && blend !== 'pass through' && !isBlendedPhoto) return;
+    if (blend !== 'normal' && blend !== 'pass through') return;
 
     const name = node.layer.name || '';
-    const isSlotNamed = isLikelySlotName(name);
+    const isSlotNamed = isExplicitPhotoSlotName(name);
     const isPureDecorName = /\b(bokeh|flare|watermark|text|title|vignette|shadow|logo|ribbon|particle)\b/i.test(name);
     if (isPureDecorName && !isSlotNamed && !eff.isPhotographic) return;
     if (!isSlotNamed && !masked && !node.layer.placedLayer && !eff.isPhotographic && isLikelyNonSlotName(name)) {
@@ -968,13 +963,21 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       return;
     }
 
+    // When pixels are loaded, require actual photo diversity / mask / Smart Object / photo-name (ignore solid paint splashes!)
+    const unmaskedNonPixelFallback =
+      !eff.hasPixelData &&
+      !node.isGroup &&
+      (node.siblingIndex > 0 || node.depth > 0) &&
+      visAreaRatio >= 0.13 &&
+      visAreaRatio <= 0.80;
+
     const qualifies =
       (isSlotNamed && visAreaRatio >= 0.045) ||
-      (masked && visAreaRatio >= 0.06) ||
+      (masked && visAreaRatio >= 0.06 && (!eff.hasPixelData || eff.isPhotographic || eff.fillRatio >= 0.25)) ||
       (isSmartObject && visAreaRatio >= 0.07) ||
       (eff.isPhotographic && visAreaRatio >= 0.10 && visAreaRatio <= 0.84) ||
-      (isPartialSideBottomLayer && visAreaRatio >= 0.14) ||
-      (!node.isGroup && (node.siblingIndex > 0 || node.depth > 0) && visAreaRatio >= 0.13 && visAreaRatio <= 0.80);
+      (isPartialSideBottomLayer && visAreaRatio >= 0.14 && (!eff.hasPixelData || eff.isPhotographic)) ||
+      unmaskedNonPixelFallback;
 
     if (qualifies) {
       autoSlotIds.add(node.id);
@@ -2405,7 +2408,112 @@ export async function redetectTemplateSlotsInPlace(
   };
 
   fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
+  syncTemplatesToSavedProjects(new Map([[updated.id, updated]]));
   return updated;
+}
+
+function syncTemplatesToSavedProjects(updatedById: Map<string, AlbumTemplate>): void {
+  const projectsDir = getProjectsDir();
+  if (updatedById.size === 0 || !fs.existsSync(projectsDir)) return;
+  for (const file of fs.readdirSync(projectsDir)) {
+    if (!file.endsWith('.json')) continue;
+    const pPath = path.join(projectsDir, file);
+    try {
+      const proj = JSON.parse(fs.readFileSync(pPath, 'utf-8')) as AlbumProject;
+      let dirty = false;
+      const nextSheets = (proj.sheets || []).map((s) => {
+        const tpl = updatedById.get(s.templateId);
+        if (!tpl) return s;
+        const nextPlacements: Record<string, SlotPlacement> = {};
+        for (const slot of tpl.slots) {
+          if (s.placements && s.placements[slot.id]) {
+            nextPlacements[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+          } else {
+            nextPlacements[slot.id] = {
+              slotId: slot.id,
+              photoId: null,
+              zoom: 1,
+              panX: 0,
+              panY: 0,
+              rotation: 0,
+              flipH: false,
+              adjustments: { ...DEFAULT_ADJUSTMENTS },
+            };
+          }
+        }
+        dirty = true;
+        return { ...s, placements: nextPlacements };
+      });
+      if (dirty) {
+        fs.writeFileSync(pPath, JSON.stringify({ ...proj, sheets: nextSheets }, null, 2), 'utf-8');
+      }
+    } catch {
+      // skip unreadable project
+    }
+  }
+}
+
+export interface BatchRedetectSummaryItem {
+  id: string;
+  name: string;
+  beforeSlots: number;
+  afterSlots: number;
+  slotNames: string[];
+  layerCount: number;
+  fileSizeMb: number;
+}
+
+/**
+ * Re-scans all already-imported Market PSD templates in-place using the latest
+ * hybrid slot detector and updates matching sheets inside saved projects.
+ */
+export async function redetectAllMarketPsds(): Promise<{
+  total: number;
+  changed: number;
+  results: BatchRedetectSummaryItem[];
+}> {
+  const templatesDir = getTemplatesDir();
+  if (!fs.existsSync(templatesDir)) {
+    return { total: 0, changed: 0, results: [] };
+  }
+  const dirs = fs.readdirSync(templatesDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const updatedById = new Map<string, AlbumTemplate>();
+  const results: BatchRedetectSummaryItem[] = [];
+  let changed = 0;
+
+  for (const d of dirs) {
+    const jsonPath = path.join(templatesDir, d.name, 'template.json');
+    if (!fs.existsSync(jsonPath)) continue;
+    let parsed: AlbumTemplate;
+    try {
+      parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+    } catch {
+      continue;
+    }
+    if (parsed.source !== 'market-psd') continue;
+    const beforeCount = parsed.slots.length;
+    try {
+      const updated = await redetectTemplateSlotsInPlace(parsed.id);
+      if (updated) {
+        updatedById.set(updated.id, updated);
+        if (updated.slots.length !== beforeCount) changed++;
+        results.push({
+          id: updated.id,
+          name: updated.name,
+          beforeSlots: beforeCount,
+          afterSlots: updated.slots.length,
+          slotNames: updated.slots.map((s) => s.name),
+          layerCount: 0,
+          fileSizeMb: Number(((updated.sourceFileSize || 0) / (1024 * 1024)).toFixed(1)),
+        });
+      }
+    } catch (err) {
+      console.warn(`[PSD Engine] Re-detect failed for ${parsed.name}:`, err);
+    }
+  }
+
+  syncTemplatesToSavedProjects(updatedById);
+  return { total: results.length, changed, results };
 }
 
 function inferOccasionFromFolder(folderName: string, fallback: OccasionCategory): OccasionCategory {

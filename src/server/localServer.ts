@@ -49,6 +49,7 @@ import {
   inspectExistingTemplatePsd,
   inspectMarketPsd,
   listAllTemplates,
+  redetectAllMarketPsds,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
   updateTemplateMeta,
@@ -524,6 +525,11 @@ const server = http.createServer(async (req, res) => {
         customRects
       );
       sendJson(res, 200, updated);
+      return;
+    }
+    if (pathname === '/api/templates/redetect-all' && req.method === 'POST') {
+      const summary = await redetectAllMarketPsds();
+      sendJson(res, 200, summary);
       return;
     }
     if (pathname === '/api/fonts' && req.method === 'GET') {
