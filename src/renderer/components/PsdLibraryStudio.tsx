@@ -43,6 +43,7 @@ interface PsdLibraryStudioProps {
     categoryLabel: string
   ) => void;
   onRedetectSlots?: (tpl: AlbumTemplate) => Promise<void> | void;
+  onRedetectAllPsds?: () => Promise<void> | void;
   onOpenSlotFixer?: (tpl: AlbumTemplate) => void;
   onDeleteTemplate: (tpl: AlbumTemplate) => void;
   onUseTemplateWithText: (
@@ -65,11 +66,13 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
   onRenameTemplate,
   onChangeTemplateCategory,
   onRedetectSlots,
+  onRedetectAllPsds,
   onOpenSlotFixer,
   onDeleteTemplate,
   onUseTemplateWithText,
 }) => {
   const [rescanningId, setRescanningId] = useState<string | null>(null);
+  const [rescanningAll, setRescanningAll] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [newCatOpen, setNewCatOpen] = useState(false);
@@ -298,6 +301,25 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
             <FolderUp className="h-3.5 w-3.5 text-amber-400" />
             Scan PSD Folder
           </button>
+          {onRedetectAllPsds && (
+            <button
+              type="button"
+              disabled={rescanningAll}
+              onClick={async () => {
+                setRescanningAll(true);
+                try {
+                  await onRedetectAllPsds();
+                } finally {
+                  setRescanningAll(false);
+                }
+              }}
+              title="Upgrade slot detection across all imported Market PSD templates"
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${rescanningAll ? 'animate-spin' : ''}`} />
+              {rescanningAll ? 'Re-Scanning All...' : 'Re-Scan All PSDs'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onUploadFonts}

@@ -230,6 +230,7 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   bounds: LayerRect;
   fillRatio: number;
   hasPixelData: boolean;
+  isPhotographic: boolean;
 } {
   const baseBounds = getNodeBounds(node);
   const layer = node.layer;
@@ -238,7 +239,7 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   const mCan = mask?.canvas as unknown as Canvas | undefined;
 
   if ((!lCan || lCan.width === 0 || lCan.height === 0) && (!mCan || mCan.width === 0 || mCan.height === 0)) {
-    return { bounds: baseBounds, fillRatio: 1, hasPixelData: false };
+    return { bounds: baseBounds, fillRatio: 1, hasPixelData: false, isPhotographic: false };
   }
 
   const scanRect = baseBounds.width > 0 && baseBounds.height > 0 ? baseBounds : {
@@ -249,7 +250,7 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   };
 
   if (scanRect.width <= 4 || scanRect.height <= 4) {
-    return { bounds: scanRect, fillRatio: 1, hasPixelData: false };
+    return { bounds: scanRect, fillRatio: 1, hasPixelData: false, isPhotographic: false };
   }
 
   const lLeft = layer.left ?? scanRect.left;
@@ -269,16 +270,26 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   let maxX = -Infinity;
   let maxY = -Infinity;
   let opaqueSamples = 0;
+  let sumLuma = 0;
+  let sumLumaSq = 0;
+  const colorBuckets = new Set<number>();
 
   for (let sy = scanRect.top; sy < scanRect.top + scanRect.height; sy += step) {
     for (let sx = scanRect.left; sx < scanRect.left + scanRect.width; sx += step) {
       let a = 255;
+      let r = 0;
+      let g = 0;
+      let b = 0;
       if (lData && lCan) {
         const lx = sx - lLeft;
         const ly = sy - lTop;
         if (lx < 0 || ly < 0 || lx >= lCan.width || ly >= lCan.height) continue;
-        a = lData[(ly * lCan.width + lx) * 4 + 3];
+        const idx4 = (ly * lCan.width + lx) * 4;
+        a = lData[idx4 + 3];
         if (a < threshold) continue;
+        r = lData[idx4];
+        g = lData[idx4 + 1];
+        b = lData[idx4 + 2];
       }
       if (mask) {
         let ma = mDefault;
@@ -292,6 +303,14 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
         if (ma < threshold) continue;
       }
       opaqueSamples++;
+      if (lData) {
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        sumLuma += luma;
+        sumLumaSq += luma * luma;
+        if (colorBuckets.size < 256) {
+          colorBuckets.add(((r >> 5) << 10) | ((g >> 5) << 5) | (b >> 5));
+        }
+      }
       if (sx < minX) minX = sx;
       if (sy < minY) minY = sy;
       if (sx + step > maxX) maxX = sx + step;
@@ -300,7 +319,7 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   }
 
   if (opaqueSamples === 0 || !Number.isFinite(minX)) {
-    return { bounds: scanRect, fillRatio: 0, hasPixelData: true };
+    return { bounds: scanRect, fillRatio: 0, hasPixelData: true, isPhotographic: false };
   }
 
   const tight: LayerRect = {
@@ -313,7 +332,15 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   const gridRows = Math.max(1, Math.ceil(tight.height / step));
   const fillRatio = Math.min(1, opaqueSamples / (gridCols * gridRows));
 
-  return { bounds: tight, fillRatio, hasPixelData: true };
+  let isPhotographic = false;
+  if (lData && opaqueSamples >= 30 && fillRatio >= 0.18) {
+    const mean = sumLuma / opaqueSamples;
+    const variance = Math.max(0, sumLumaSq / opaqueSamples - mean * mean);
+    const stdDev = Math.sqrt(variance);
+    isPhotographic = stdDev >= 14 && colorBuckets.size >= 14;
+  }
+
+  return { bounds: tight, fillRatio, hasPixelData: true, isPhotographic };
 }
 
 function renderSoftFeatheredMaskCanvas(width: number, height: number, featherPct = 14): Canvas {
@@ -758,15 +785,15 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   let psd: Psd;
   let layersLoaded = false;
 
-  if (!isLowMemCloud && stat.size <= 45 * 1024 * 1024) {
-    // On desktop / local studio PCs, load layer pixel & mask data once so full-canvas feathered couple masks shrink accurately
+  if (!isLowMemCloud && stat.size <= 220 * 1024 * 1024) {
+    // On desktop / local studio PCs (12x36 300DPI PSDs are often 50-180MB), load layer pixels so tight mask bounds & photo detection run accurately
     psd = readPsdSafe(buffer, {
       skipCompositeImageData: false,
       skipLayerImageData: false,
     });
     layersLoaded = true;
   } else {
-    // Fast & low-memory inspect pass on 512MB cloud or huge >45MB PSDs
+    // Fast & low-memory inspect pass on 512MB cloud or extreme >220MB PSDs
     psd = readPsdSafe(buffer, {
       skipCompositeImageData: false,
       skipLayerImageData: true,
@@ -782,7 +809,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   buffer = null;
 
   // Cache decoded PSD when layer pixels are loaded & size is modest so import doesn't parse twice
-  if (layersLoaded && stat.size <= 45 * 1024 * 1024) {
+  if (layersLoaded && stat.size <= 90 * 1024 * 1024) {
     lastParsedPsdCache = { path: psdPath, psd };
   } else {
     lastParsedPsdCache = null;
@@ -791,8 +818,11 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   const canvasArea = Math.max(1, psd.width * psd.height);
   const flat = flattenLayerTree(psd.children);
 
-  // Compute effective (tight opaque + masked) bounds once per layer when pixel data is available
-  const effectiveMap = new Map<string, { bounds: LayerRect; fillRatio: number; hasPixelData: boolean }>();
+  // Compute effective (tight opaque + masked + photographic variance) bounds once per layer
+  const effectiveMap = new Map<
+    string,
+    { bounds: LayerRect; fillRatio: number; hasPixelData: boolean; isPhotographic: boolean }
+  >();
   for (const node of flat) {
     effectiveMap.set(node.id, getEffectiveNodeBounds(node));
   }
@@ -850,16 +880,22 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       return;
     }
 
+    const eff = effectiveMap.get(node.id)!;
     const blend = (node.layer.blendMode || 'normal').toLowerCase();
-    if (blend !== 'normal' && blend !== 'pass through') return;
+    const isBlendedPhoto =
+      eff.isPhotographic &&
+      eff.fillRatio >= 0.25 &&
+      (blend === 'lighten' || blend === 'screen' || blend === 'luminosity');
+    if (blend !== 'normal' && blend !== 'pass through' && !isBlendedPhoto) return;
 
     const name = node.layer.name || '';
     const isSlotNamed = isLikelySlotName(name);
     const isPureDecorName = /\b(bokeh|flare|watermark|text|title|vignette|shadow|logo|ribbon|particle)\b/i.test(name);
-    if (isPureDecorName && !isSlotNamed) return;
-    if (!isSlotNamed && !masked && !node.layer.placedLayer && isLikelyNonSlotName(name)) return;
+    if (isPureDecorName && !isSlotNamed && !eff.isPhotographic) return;
+    if (!isSlotNamed && !masked && !node.layer.placedLayer && !eff.isPhotographic && isLikelyNonSlotName(name)) {
+      return;
+    }
 
-    const eff = effectiveMap.get(node.id)!;
     const vis = clipRectToDoc(eff.bounds, psd.width, psd.height);
     if (vis.width <= 12 || vis.height <= 12) return;
     if (eff.hasPixelData && eff.fillRatio < 0.16) return;
@@ -875,23 +911,38 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     const aspect = vis.width / Math.max(1, vis.height);
     if (aspect < 0.14 || aspect > 7.0) return;
 
-    // Reject ambient backdrops sitting underneath already-detected frames and enclosing most of them
+    // Reject backdrops behind existing frames ONLY when they don't carry major separate photo area of their own
     const enclosesLowerSlot = slotBoundsList.some((s) => {
       if (idx >= s.idx) return false;
       const sArea = Math.max(1, s.bounds.width * s.bounds.height);
       return rectIntersectionArea(vis, s.bounds) / sArea >= 0.65 && visArea >= sArea * 1.5;
     });
-    if (enclosesLowerSlot) return;
+    if (enclosesLowerSlot) {
+      const overlapSum = slotBoundsList.reduce((acc, s) => acc + rectIntersectionArea(vis, s.bounds), 0);
+      const unsharedRatio = Math.max(0, visArea - overlapSum) / canvasArea;
+      if (unsharedRatio < 0.18) return;
+    }
 
     const isSmartObject = !!node.layer.placedLayer;
-    const isPartialSideBottomLayer = isBottomRoot && vis.width < psd.width * 0.82 && !isLikelyNonSlotName(name);
+    const isPartialSideBottomLayer =
+      isBottomRoot && vis.width < psd.width * 0.82 && (!isLikelyNonSlotName(name) || eff.isPhotographic);
 
-    if (isBottomRoot && !masked && !isSmartObject && !isSlotNamed && !isPartialSideBottomLayer) return;
+    if (
+      isBottomRoot &&
+      !masked &&
+      !isSmartObject &&
+      !isSlotNamed &&
+      !eff.isPhotographic &&
+      !isPartialSideBottomLayer
+    ) {
+      return;
+    }
 
     const qualifies =
       (isSlotNamed && visAreaRatio >= 0.045) ||
       (masked && visAreaRatio >= 0.06) ||
       (isSmartObject && visAreaRatio >= 0.07) ||
+      (eff.isPhotographic && visAreaRatio >= 0.10 && visAreaRatio <= 0.84) ||
       (isPartialSideBottomLayer && visAreaRatio >= 0.14) ||
       (!node.isGroup && (node.siblingIndex > 0 || node.depth > 0) && visAreaRatio >= 0.13 && visAreaRatio <= 0.80);
 

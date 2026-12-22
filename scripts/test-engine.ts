@@ -664,6 +664,74 @@ async function main() {
   assert.strictEqual(existingInsp!.existingCustomRects?.length, 1);
   console.log('   OK: Tight mask bounds shrinking & baked-photo Cover Frame verified.');
 
+  console.log('11) Verifying Brush-Masked Photographic Portrait Detection (Template 5 style)...');
+  // Create a synthetic 1800x600 sheet where:
+  // - Frame 1 on left (clipping: true)
+  // - Solid blue brush splash in middle (low color variance -> must NOT become a slot)
+  // - Rich photographic Bride portrait on right (literally named "Yellow Brush Overlay", lighten blend, overlapping edge)
+  const t5W = 1800;
+  const t5H = 600;
+  const t5Comp = createCanvas(t5W, t5H);
+  t5Comp.getContext('2d').fillStyle = '#09090b';
+  t5Comp.getContext('2d').fillRect(0, 0, t5W, t5H);
+  const t5Bg = createCanvas(t5W, t5H);
+  t5Bg.getContext('2d').fillStyle = '#09090b';
+  t5Bg.getContext('2d').fillRect(0, 0, t5W, t5H);
+
+  const solidBlueSplash = createCanvas(500, 500);
+  solidBlueSplash.getContext('2d').fillStyle = '#0f3a60';
+  solidBlueSplash.getContext('2d').fillRect(0, 0, 500, 500);
+
+  // Rich multi-tone portrait pixels spanning x=600..1760 (overlapping Frame 1 area slightly)
+  const richBride = createCanvas(1160, 580);
+  const rbCtx = richBride.getContext('2d');
+  for (let y = 0; y < 580; y += 20) {
+    for (let x = 0; x < 1160; x += 20) {
+      const r = 60 + ((x * 3 + y) % 190);
+      const g = 30 + ((x + y * 5) % 180);
+      const b = 20 + ((x * 7 + y * 2) % 210);
+      rbCtx.fillStyle = `rgb(${r},${g},${b})`;
+      rbCtx.fillRect(x, y, 20, 20);
+    }
+  }
+
+  const t5Psd: Psd = {
+    width: t5W,
+    height: t5H,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: t5Comp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Background', left: 0, top: 0, right: t5W, bottom: t5H, canvas: t5Bg as unknown as HTMLCanvasElement },
+      {
+        name: 'Yellow Brush Overlay',
+        left: 600,
+        top: 10,
+        right: 1760,
+        bottom: 590,
+        blendMode: 'lighten',
+        canvas: richBride as unknown as HTMLCanvasElement,
+      },
+      { name: 'Blue Brush Left', left: 60, top: 40, right: 860, bottom: 560, canvas: heart1Base as unknown as HTMLCanvasElement },
+      { name: 'Groom Demo', left: 60, top: 40, right: 860, bottom: 560, clipping: true, canvas: heart1Demo as unknown as HTMLCanvasElement },
+      { name: 'Center Blue Splash', left: 620, top: 50, right: 1120, bottom: 550, canvas: solidBlueSplash as unknown as HTMLCanvasElement },
+    ],
+  };
+
+  const t5PsdPath = path.join(tmpDir, 'template_5_brush_photo.psd');
+  fs.writeFileSync(t5PsdPath, Buffer.from(writePsdBuffer(t5Psd)));
+  const t5Inspection = await inspectMarketPsd(t5PsdPath);
+  const t5AutoNames = t5Inspection.layers.filter((l) => l.autoDetectedSlot).map((l) => l.name);
+  assert(t5AutoNames.includes('Blue Brush Left'), `Missing Blue Brush Left in ${t5AutoNames.join(', ')}`);
+  assert(
+    t5AutoNames.includes('Yellow Brush Overlay'),
+    `Missing photographic right portrait ("Yellow Brush Overlay") in ${t5AutoNames.join(', ')}`
+  );
+  assert(!t5AutoNames.includes('Center Blue Splash'), 'Solid color Center Blue Splash must NOT be detected as slot');
+  assert(!t5AutoNames.includes('Background'), 'Full Background must NOT be detected as slot');
+  console.log('   OK: Brush-Masked Photographic Portrait Detection verified (2/2 photo slots, 0 false splashes).');
+
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log('ALL ENGINE TESTS PASSED SUCCESSFULLY!');

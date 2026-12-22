@@ -1071,6 +1071,44 @@ export default function App() {
     [persistProject, notify]
   );
 
+  const handleRedetectAllMarketPsds = useCallback(async () => {
+    const marketTpls = templates.filter((t) => t.source === 'market-psd');
+    if (marketTpls.length === 0) {
+      notify('No Market PSD templates imported yet.');
+      return;
+    }
+    const updatedMap = new Map<string, AlbumTemplate>();
+    let done = 0;
+    for (const tpl of marketTpls) {
+      done++;
+      setStatusBanner(`Re-scanning Market PSD ${done}/${marketTpls.length}: ${tpl.name}...`);
+      try {
+        const u = await albumApi.redetectTemplateSlots(tpl.id);
+        if (u) updatedMap.set(tpl.id, u);
+      } catch {
+        // continue remaining PSDs
+      }
+    }
+    bumpMediaCache();
+    setTemplates((prev) => prev.map((t) => updatedMap.get(t.id) || t));
+    const proj = activeProjectRef.current;
+    if (proj && proj.sheets.some((s) => updatedMap.has(s.templateId))) {
+      const nextSheets = proj.sheets.map((s) => {
+        const u = updatedMap.get(s.templateId);
+        if (!u) return s;
+        const merged = createEmptyPlacements(u);
+        for (const slot of u.slots) {
+          if (s.placements[slot.id]) {
+            merged[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+          }
+        }
+        return { ...s, placements: merged };
+      });
+      await persistProject({ ...proj, sheets: nextSheets });
+    }
+    notify(`Re-scanned ${updatedMap.size}/${marketTpls.length} Market PSD templates!`);
+  }, [templates, persistProject, notify]);
+
   const handleChangeTemplateCategory = useCallback(
     async (tpl: AlbumTemplate, occasion: OccasionCategory, categoryLabel: string) => {
       const updated = await albumApi.updateTemplateMeta({
@@ -1588,6 +1626,7 @@ export default function App() {
           onRenameTemplate={(tpl, name) => void handleRenameTemplate(tpl, name)}
           onChangeTemplateCategory={(tpl, occ, lbl) => void handleChangeTemplateCategory(tpl, occ, lbl)}
           onRedetectSlots={(tpl) => handleRedetectTemplateSlots(tpl)}
+          onRedetectAllPsds={() => handleRedetectAllMarketPsds()}
           onOpenSlotFixer={(tpl) => setFixingSlotTemplate(tpl)}
           onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
           onUseTemplateWithText={(tpl, texts, target) => void handleUseTemplateWithText(tpl, texts, target)}
