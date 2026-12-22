@@ -8,6 +8,7 @@ import {
   FolderUp,
   ImagePlus,
   Layers,
+  Pencil,
   Sparkles,
   Trash2,
   UserCheck,
@@ -33,6 +34,7 @@ interface EasyAlbumBrowserProps {
   onPlacePhotoInActivePs: (photo: PhotoItem) => void;
   onImportPsdFolder: () => void;
   onDeleteTemplate?: (tpl: AlbumTemplate) => void;
+  onRenameTemplate?: (tpl: AlbumTemplate, newName: string) => void;
 }
 
 export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
@@ -50,6 +52,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
   onPlacePhotoInActivePs,
   onImportPsdFolder,
   onDeleteTemplate,
+  onRenameTemplate,
 }) => {
   const [photoTab, setPhotoTab] = useState<'all' | 'unused' | 'used' | 'closeup'>('all');
   const [photoOccasion, setPhotoOccasion] = useState<string>('ALL');
@@ -492,19 +495,37 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                     </div>
                     <div className="flex items-center justify-between gap-1 border-t border-zinc-800 px-2 py-1 text-[10px] font-medium text-zinc-300">
                       <span className="min-w-0 truncate">{tpl.name}</span>
-                      {tpl.source === 'market-psd' && onDeleteTemplate && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteTemplate(tpl);
-                          }}
-                          className="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-red-500/15 hover:text-red-400"
-                          title={`Remove PSD "${tpl.name}"`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {onRenameTemplate && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const nextName = window.prompt('Rename PSD / Template:', tpl.name);
+                              if (nextName && nextName.trim() && nextName.trim() !== tpl.name) {
+                                onRenameTemplate(tpl, nextName.trim());
+                              }
+                            }}
+                            className="rounded p-1 text-zinc-500 transition hover:bg-amber-500/15 hover:text-amber-300"
+                            title={`Rename "${tpl.name}"`}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
+                        {tpl.source === 'market-psd' && onDeleteTemplate && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteTemplate(tpl);
+                            }}
+                            className="rounded p-1 text-zinc-500 transition hover:bg-red-500/15 hover:text-red-400"
+                            title={`Remove PSD "${tpl.name}"`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 gap-1 border-t border-zinc-800/70 p-1.5">
                       <button

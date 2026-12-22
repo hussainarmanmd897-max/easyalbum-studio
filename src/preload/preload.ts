@@ -40,6 +40,12 @@ export interface DesktopApi {
     defaultOccasion?: OccasionCategory
   ) => Promise<{ imported: AlbumTemplate[]; skipped: Array<{ file: string; reason: string }> }>;
   deleteTemplate: (templateId: string) => Promise<boolean>;
+  updateTemplateMeta: (params: {
+    templateId: string;
+    name?: string;
+    categoryLabel?: string;
+    occasion?: OccasionCategory;
+  }) => Promise<AlbumTemplate | null>;
   onPsdImportProgress: (cb: (ev: BatchPsdImportProgress) => void) => () => void;
   listFonts: () => Promise<CustomFontItem[]>;
   installFonts: (filePaths: string[]) => Promise<CustomFontItem[]>;
@@ -103,6 +109,7 @@ const api: DesktopApi = {
   importMarketPsdFolder: (folderPath, defaultOccasion) =>
     ipcRenderer.invoke('templates:importMarketPsdFolder', folderPath, defaultOccasion),
   deleteTemplate: (templateId) => ipcRenderer.invoke('templates:delete', templateId),
+  updateTemplateMeta: (params) => ipcRenderer.invoke('templates:updateMeta', params),
   onPsdImportProgress: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
     ipcRenderer.on('templates:importProgress', listener);

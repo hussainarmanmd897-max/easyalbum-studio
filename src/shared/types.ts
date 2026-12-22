@@ -82,8 +82,9 @@ export interface AlbumTemplate {
   textLayers?: TextOverlay[];
   /** Sync version so existing Market PSDs auto-extract text layers cleanly */
   textLayersSynced?: number;
-  /** Original source PSD size in bytes (for duplicate-free batch folder scanning) */
+  /** Original source PSD size & filename (for duplicate-free batch folder scanning even after rename) */
   sourceFileSize?: number;
+  sourceFileName?: string;
   slots: TemplateSlot[];
   createdAt: string;
 }
@@ -309,6 +310,7 @@ export interface AppSettings {
   photoshopExePath: string;
   defaultExportDir: string;
   defaultDpi: number;
+  customCategories?: string[];
 }
 
 export type AccessUserStatus = 'pending' | 'active' | 'rejected' | 'revoked';

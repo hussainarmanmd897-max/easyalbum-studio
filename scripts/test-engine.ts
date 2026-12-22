@@ -25,6 +25,7 @@ import {
   initAgPsdCanvas,
   inspectMarketPsd,
   saveSheetAsTemplate,
+  updateTemplateMeta,
 } from '../src/main/psdEngine';
 import { batchExportSheets } from '../src/main/exportEngine';
 
@@ -168,6 +169,13 @@ async function main() {
     importedMarketTpl.textLayers && importedMarketTpl.textLayers.length === 1 && importedMarketTpl.textLayers[0].text === 'Shubh Vivah',
     'Market PSD editable text layer should be extracted'
   );
+  const renamedTpl = updateTemplateMeta({
+    templateId: importedMarketTpl.id,
+    name: 'Royal Haldi Rename',
+    categoryLabel: 'INSTAGRAM POST',
+  });
+  assert.strictEqual(renamedTpl?.name, 'Royal Haldi Rename');
+  assert.strictEqual(renamedTpl?.categoryLabel, 'INSTAGRAM POST');
   // Verify portrait Instagram PSD (1080x1350) detects as portrait 4x5-ig preset instead of 12x36 landscape
   const igC = createCanvas(1080, 1350);
   igC.getContext('2d').fillRect(0, 0, 1080, 1350);

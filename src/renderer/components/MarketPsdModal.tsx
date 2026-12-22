@@ -23,12 +23,16 @@ import {
 
 interface MarketPsdModalProps {
   isOpen: boolean;
+  customCategories?: string[];
+  onAddCategory?: (categoryName: string) => void;
   onClose: () => void;
   onImported: (template: AlbumTemplate, applyNow?: boolean) => void;
 }
 
 export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
   isOpen,
+  customCategories = [],
+  onAddCategory,
   onClose,
   onImported,
 }) => {
@@ -47,10 +51,27 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
   const [inspection, setInspection] = useState<ParsedPsdInspection | null>(null);
   const [selectedSlotIds, setSelectedSlotIds] = useState<Set<string>>(new Set());
   const [templateName, setTemplateName] = useState('');
-  const [occasion, setOccasion] = useState<OccasionCategory>('Wedding');
+  const [occasion, setOccasion] = useState<string>('Wedding');
+  const [newCategoryDraft, setNewCategoryDraft] = useState('');
+  const [addingCat, setAddingCat] = useState(false);
   const [sizePresetId, setSizePresetId] = useState('12x36');
 
   if (!isOpen) return null;
+
+  const allCategoryChoices = Array.from(
+    new Set<string>([...OCCASION_CATEGORIES, ...customCategories])
+  );
+  const resolveOccasionAndLabel = (
+    chosen: string
+  ): { occ: OccasionCategory; categoryLabel: string } => {
+    const match = OCCASION_CATEGORIES.find(
+      (o) => o.toLowerCase() === chosen.trim().toLowerCase()
+    );
+    return {
+      occ: match || 'General',
+      categoryLabel: chosen.trim().toUpperCase() || 'WEDDING',
+    };
+  };
 
   const inspectUploadedOrLocalPath = async (psdPath: string) => {
     setUploadPct(null);
@@ -98,10 +119,12 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
           continue;
         }
 
+        const { occ, categoryLabel } = resolveOccasionAndLabel(occasion);
         const tpl = await albumApi.importMarketPsd({
           sourcePsdPath: info.sourcePsdPath,
           name: info.fileName.replace(/\.(psd|psb)$/i, ''),
-          occasion,
+          occasion: occ,
+          categoryLabel,
           sizePresetId: info.suggestedSizePresetId,
           selectedSlotLayerIds: info.detectedSlotLayerIds,
         });
@@ -212,10 +235,12 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
     setSaving(true);
     setError(null);
     try {
+      const { occ, categoryLabel } = resolveOccasionAndLabel(occasion);
       const tpl = await albumApi.importMarketPsd({
         sourcePsdPath: inspection.sourcePsdPath,
         name: templateName,
-        occasion,
+        occasion: occ,
+        categoryLabel,
         sizePresetId,
         selectedSlotLayerIds: Array.from(selectedSlotIds),
       });
@@ -283,19 +308,63 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
             <div className="space-y-4">
               {/* Simple top settings before selecting PSD */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-4 py-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="text-zinc-400">Occasion Category:</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-zinc-400">Category:</span>
                   <select
                     value={occasion}
-                    onChange={(e) => setOccasion(e.target.value as OccasionCategory)}
+                    onChange={(e) => setOccasion(e.target.value)}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100"
                   >
-                    {OCCASION_CATEGORIES.map((occ) => (
-                      <option key={occ} value={occ}>
-                        {occ}
+                    {allCategoryChoices.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
                       </option>
                     ))}
                   </select>
+                  {addingCat ? (
+                    <span className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={newCategoryDraft}
+                        onChange={(e) => setNewCategoryDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && newCategoryDraft.trim()) {
+                            e.preventDefault();
+                            const clean = newCategoryDraft.trim();
+                            onAddCategory?.(clean);
+                            setOccasion(clean);
+                            setNewCategoryDraft('');
+                            setAddingCat(false);
+                          }
+                        }}
+                        placeholder="e.g. Instagram"
+                        className="w-28 rounded border border-amber-400 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-100 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (newCategoryDraft.trim()) {
+                            const clean = newCategoryDraft.trim();
+                            onAddCategory?.(clean);
+                            setOccasion(clean);
+                            setNewCategoryDraft('');
+                          }
+                          setAddingCat(false);
+                        }}
+                        className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950"
+                      >
+                        Add
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setAddingCat(true)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-400"
+                    >
+                      + New Category
+                    </button>
+                  )}
                 </div>
 
                 <label className="flex cursor-pointer items-center gap-2 text-zinc-300">
@@ -413,15 +482,15 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-zinc-400">Occasion</label>
+                  <label className="mb-1 block text-xs text-zinc-400">Category</label>
                   <select
                     value={occasion}
-                    onChange={(e) => setOccasion(e.target.value as OccasionCategory)}
+                    onChange={(e) => setOccasion(e.target.value)}
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
                   >
-                    {OCCASION_CATEGORIES.map((occ) => (
-                      <option key={occ} value={occ}>
-                        {occ}
+                    {allCategoryChoices.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
                       </option>
                     ))}
                   </select>

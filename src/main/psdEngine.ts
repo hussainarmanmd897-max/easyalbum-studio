@@ -965,6 +965,7 @@ export async function importMarketPsdTemplate(
     textLayers: extractedTextLayers.length > 0 ? extractedTextLayers : undefined,
     textLayersSynced: 2,
     sourceFileSize: stat.size,
+    sourceFileName: path.basename(params.sourcePsdPath),
     slots,
     createdAt: new Date().toISOString(),
   };
@@ -1650,6 +1651,34 @@ export function deleteTemplateById(templateId: string): boolean {
   return false;
 }
 
+export function updateTemplateMeta(params: {
+  templateId: string;
+  name?: string;
+  categoryLabel?: string;
+  occasion?: OccasionCategory;
+}): AlbumTemplate | null {
+  const safeId = path.basename(params.templateId || '').trim();
+  if (!safeId || safeId !== params.templateId) return null;
+  const templatesRoot = path.resolve(getTemplatesDir());
+  const tplDir = path.resolve(templatesRoot, safeId);
+  if (!tplDir.startsWith(`${templatesRoot}${path.sep}`)) return null;
+  const jsonPath = path.join(tplDir, 'template.json');
+  if (!fs.existsSync(jsonPath)) return null;
+
+  const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+  const next: AlbumTemplate = {
+    ...parsed,
+    name: params.name !== undefined && params.name.trim() ? params.name.trim() : parsed.name,
+    categoryLabel:
+      params.categoryLabel !== undefined && params.categoryLabel.trim()
+        ? params.categoryLabel.trim().toUpperCase()
+        : parsed.categoryLabel,
+    occasion: params.occasion || parsed.occasion,
+  };
+  fs.writeFileSync(jsonPath, JSON.stringify(next, null, 2), 'utf-8');
+  return next;
+}
+
 function inferOccasionFromFolder(folderName: string, fallback: OccasionCategory): OccasionCategory {
   const low = folderName.toLowerCase();
   if (low.includes('haldi')) return 'Haldi';
@@ -1693,7 +1722,8 @@ export async function batchImportMarketPsdFolder(
     const existingList = await listAllTemplates();
     for (const t of existingList) {
       if (t.source === 'market-psd' && t.sourceFileSize) {
-        existingSignatures.add(`${t.name.toLowerCase()}::${t.sourceFileSize}`);
+        const origBase = path.basename(t.sourceFileName || t.name, '.psd').toLowerCase();
+        existingSignatures.add(`${origBase}::${t.sourceFileSize}`);
       }
     }
   } catch {

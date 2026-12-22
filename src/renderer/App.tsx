@@ -22,6 +22,7 @@ import {
   Layers,
   LayoutTemplate,
   LogOut,
+  Pencil,
   Plus,
   Redo2,
   Save,
@@ -66,6 +67,7 @@ import { ExportModal } from './components/ExportModal';
 import { MarketPsdModal } from './components/MarketPsdModal';
 import { PhotoEditorInspector } from './components/PhotoEditorInspector';
 import { ProjectDashboard } from './components/ProjectDashboard';
+import { PsdLibraryStudio } from './components/PsdLibraryStudio';
 import { SaveTemplateModal } from './components/SaveTemplateModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SheetCanvas } from './components/SheetCanvas';
@@ -85,13 +87,14 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
   const [replaceBoxMode, setReplaceBoxMode] = useState(false);
   const [customFonts, setCustomFonts] = useState<CustomFontItem[]>([]);
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
 
   // Selections for EasyAlbum batch conversion
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<Set<string>>(new Set());
 
   // Filters & UI state
-  const [workspaceMode, setWorkspaceMode] = useState<'designer' | 'browser'>('designer');
+  const [workspaceMode, setWorkspaceMode] = useState<'designer' | 'browser' | 'psd-studio'>('designer');
   const [leftTab, setLeftTab] = useState<'templates' | 'sheets'>('templates');
   const [mobilePane, setMobilePane] = useState<'canvas' | 'templates' | 'edit' | 'photos'>('canvas');
   const [templateOccasionFilter, setTemplateOccasionFilter] = useState<string>('All');
@@ -129,14 +132,16 @@ export default function App() {
   }, []);
 
   const loadStudioData = useCallback(async () => {
-    const [projList, tplList, fontList] = await Promise.all([
+    const [projList, tplList, fontList, settings] = await Promise.all([
       albumApi.listProjects(),
       albumApi.listTemplates(),
       albumApi.listFonts(),
+      albumApi.getSettings(),
     ]);
     setProjects(projList);
     setTemplates(tplList);
     setCustomFonts(fontList);
+    setCustomCategories(settings.customCategories || []);
   }, []);
 
   const refreshAuthAndData = useCallback(async () => {
@@ -987,11 +992,109 @@ export default function App() {
     notify(`Applied AI Correction to all ${nextSheets.length} sheet(s)!`);
   };
 
+  const handleAddCustomCategory = useCallback(
+    async (categoryName: string) => {
+      const clean = categoryName.trim();
+      if (!clean) return;
+      const exists = [...OCCASION_CATEGORIES, ...customCategories].some(
+        (c) => c.toLowerCase() === clean.toLowerCase()
+      );
+      if (exists) return;
+      const next = [...customCategories, clean];
+      setCustomCategories(next);
+      try {
+        const curSettings = await albumApi.getSettings();
+        await albumApi.saveSettings({ ...curSettings, customCategories: next });
+        notify(`Added category "${clean}".`);
+      } catch {
+        // ignore settings save failure
+      }
+    },
+    [customCategories, notify]
+  );
+
+  const handleRenameTemplate = useCallback(
+    async (tpl: AlbumTemplate, newName: string) => {
+      const updated = await albumApi.updateTemplateMeta({
+        templateId: tpl.id,
+        name: newName,
+      });
+      if (updated) {
+        setTemplates((prev) => prev.map((x) => (x.id === tpl.id ? updated : x)));
+        notify(`Renamed PSD to "${updated.name}".`);
+      }
+    },
+    [notify]
+  );
+
+  const handleChangeTemplateCategory = useCallback(
+    async (tpl: AlbumTemplate, occasion: OccasionCategory, categoryLabel: string) => {
+      const updated = await albumApi.updateTemplateMeta({
+        templateId: tpl.id,
+        occasion,
+        categoryLabel,
+      });
+      if (updated) {
+        setTemplates((prev) => prev.map((x) => (x.id === tpl.id ? updated : x)));
+        notify(`Moved "${updated.name}" to ${updated.categoryLabel || updated.occasion}.`);
+      }
+    },
+    [notify]
+  );
+
+  const handleRenamePhoto = useCallback(
+    async (photoId: string, newName: string) => {
+      const proj = activeProjectRef.current;
+      if (!proj || !newName.trim()) return;
+      const nextPhotos = proj.photos.map((p) =>
+        p.id === photoId ? { ...p, fileName: newName.trim() } : p
+      );
+      await persistProject({ ...proj, photos: nextPhotos });
+      notify(`Renamed photo to "${newName.trim()}".`);
+    },
+    [persistProject, notify]
+  );
+
+  const handleUseTemplateWithText = async (
+    tpl: AlbumTemplate,
+    editedTexts: TextOverlay[],
+    target: 'new' | 'current'
+  ) => {
+    if (!activeProject) return;
+    const textClone = editedTexts.map((t) => ({ ...t }));
+    if (target === 'current' && activeSheet) {
+      await handleApplyTemplateToCurrentSheet(tpl);
+      await updateSheet(activeSheet.id, (s) => ({
+        ...s,
+        textOverlays: textClone,
+        psdTextSynced: true,
+      }));
+    } else {
+      await handleCreateSheetWithTemplate(tpl);
+      const latest = activeProjectRef.current;
+      const newestSheet = latest?.sheets[latest.sheets.length - 1];
+      if (newestSheet) {
+        await updateSheet(newestSheet.id, (s) => ({
+          ...s,
+          textOverlays: textClone,
+          psdTextSynced: true,
+        }));
+      }
+    }
+    setWorkspaceMode('designer');
+    setMobilePane('canvas');
+    notify(`Loaded "${tpl.name}" with edited text onto sheet.`);
+  };
+
   // Filtered lists
   const filteredTemplates = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
     return templates.filter((t) => {
-      if (templateOccasionFilter !== 'All' && t.occasion !== templateOccasionFilter) return false;
+      if (templateOccasionFilter !== 'All') {
+        const matchOcc = t.occasion.toLowerCase() === templateOccasionFilter.toLowerCase();
+        const matchLbl = (t.categoryLabel || '').toLowerCase() === templateOccasionFilter.toLowerCase();
+        if (!matchOcc && !matchLbl) return false;
+      }
       if (templateSourceFilter !== 'all' && t.source !== templateSourceFilter) return false;
       if (q) {
         const hay = `${t.name} ${t.occasion} ${t.categoryLabel || ''} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
@@ -1205,6 +1308,19 @@ export default function App() {
           >
             2. Design Sheet
           </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('psd-studio')}
+            className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition sm:flex-initial sm:px-3.5 ${
+              workspaceMode === 'psd-studio'
+                ? 'bg-sky-500 text-zinc-950 shadow'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="Simple separate page to choose PSD categories, rename PSDs, upload font styles & edit PSD text"
+          >
+            <FileCode2 className="h-3.5 w-3.5" />
+            3. PSDs &amp; Text
+          </button>
         </div>
 
         {/* Right Essential Actions + Clean Photoshop Menu */}
@@ -1412,6 +1528,23 @@ export default function App() {
           onPlacePhotoInActivePs={handlePlacePhotoInActivePs}
           onImportPsdFolder={handleImportPsdFolder}
           onDeleteTemplate={handleDeleteTemplate}
+          onRenameTemplate={handleRenameTemplate}
+        />
+      ) : workspaceMode === 'psd-studio' ? (
+        <PsdLibraryStudio
+          templates={templates}
+          customCategories={customCategories}
+          customFonts={customFonts}
+          hasActiveSheet={!!activeSheet}
+          onAddCategory={(c) => void handleAddCustomCategory(c)}
+          onOpenImportPsd={() => setIsMarketPsdOpen(true)}
+          onImportPsdFolder={() => void handleImportPsdFolder()}
+          onUploadFonts={() => void handleUploadCustomFonts()}
+          onDeleteFont={(fn) => void handleDeleteCustomFont(fn)}
+          onRenameTemplate={(tpl, name) => void handleRenameTemplate(tpl, name)}
+          onChangeTemplateCategory={(tpl, occ, lbl) => void handleChangeTemplateCategory(tpl, occ, lbl)}
+          onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
+          onUseTemplateWithText={(tpl, texts, target) => void handleUseTemplateWithText(tpl, texts, target)}
         />
       ) : (
         <>
@@ -1487,8 +1620,8 @@ export default function App() {
                     onChange={(e) => setTemplateOccasionFilter(e.target.value)}
                     className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px]"
                   >
-                    <option value="All">All Occasions</option>
-                    {OCCASION_CATEGORIES.map((occ) => (
+                    <option value="All">All Categories</option>
+                    {Array.from(new Set([...OCCASION_CATEGORIES, ...customCategories])).map((occ) => (
                       <option key={occ} value={occ}>
                         {occ}
                       </option>
@@ -1587,18 +1720,35 @@ export default function App() {
                       <div className="mt-2 flex items-center justify-between gap-1">
                         <div className="min-w-0">
                           <div className="truncate text-xs font-medium text-zinc-100">{tpl.name}</div>
-                          <div className="text-[10px] text-zinc-500">{tpl.occasion}</div>
+                          <div className="text-[10px] text-zinc-500">
+                            {tpl.categoryLabel || tpl.occasion}
+                          </div>
                         </div>
-                        {tpl.source === 'market-psd' && (
+                        <div className="flex shrink-0 items-center gap-0.5">
                           <button
                             type="button"
-                            onClick={() => void handleDeleteTemplate(tpl)}
-                            className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
-                            title={`Remove PSD "${tpl.name}"`}
+                            onClick={() => {
+                              const nextName = window.prompt('Rename PSD / Template:', tpl.name);
+                              if (nextName && nextName.trim() && nextName.trim() !== tpl.name) {
+                                void handleRenameTemplate(tpl, nextName.trim());
+                              }
+                            }}
+                            className="rounded p-1 text-zinc-400 hover:bg-amber-500/15 hover:text-amber-300"
+                            title={`Rename "${tpl.name}"`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Pencil className="h-3 w-3" />
                           </button>
-                        )}
+                          {tpl.source === 'market-psd' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteTemplate(tpl)}
+                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
+                              title={`Remove PSD "${tpl.name}"`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="mt-2 grid grid-cols-2 gap-1.5">
@@ -2092,11 +2242,27 @@ export default function App() {
                   )}
 
                   <div
-                    className={`absolute inset-x-0 bottom-0 truncate px-1.5 py-0.5 text-[9px] font-semibold ${
+                    className={`absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 px-1.5 py-0.5 text-[9px] font-semibold ${
                       used > 0 ? 'bg-red-950/85 text-red-300' : 'bg-black/70 text-zinc-200'
                     }`}
                   >
-                    {used > 0 ? `USED_${photo.fileName}` : photo.fileName}
+                    <span className="min-w-0 truncate">
+                      {used > 0 ? `USED_${photo.fileName}` : photo.fileName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const nextName = window.prompt('Rename uploaded photo:', photo.fileName);
+                        if (nextName && nextName.trim() && nextName.trim() !== photo.fileName) {
+                          void handleRenamePhoto(photo.id, nextName.trim());
+                        }
+                      }}
+                      className="shrink-0 opacity-0 transition group-hover:opacity-100 hover:text-amber-300"
+                      title="Rename photo"
+                    >
+                      <Pencil className="h-2.5 w-2.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -2164,6 +2330,8 @@ export default function App() {
 
       <MarketPsdModal
         isOpen={isMarketPsdOpen}
+        customCategories={customCategories}
+        onAddCategory={(cat) => void handleAddCustomCategory(cat)}
         onClose={() => setIsMarketPsdOpen(false)}
         onImported={async (tpl, applyNow = true) => {
           setTemplates((prev) => [tpl, ...prev]);

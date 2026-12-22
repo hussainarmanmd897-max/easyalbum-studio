@@ -100,6 +100,7 @@ export function loadSettings(): AppSettings {
         photoshopExePath: raw.photoshopExePath ?? detectPhotoshopExecutable(),
         defaultExportDir: raw.defaultExportDir ?? getDefaultExportsDir(),
         defaultDpi: raw.defaultDpi ?? 300,
+        customCategories: Array.isArray(raw.customCategories) ? raw.customCategories : [],
       };
     } catch {
       // fall through to defaults
@@ -109,6 +110,7 @@ export function loadSettings(): AppSettings {
     photoshopExePath: detectPhotoshopExecutable(),
     defaultExportDir: getDefaultExportsDir(),
     defaultDpi: 300,
+    customCategories: [],
   };
   saveSettings(defaults);
   return defaults;

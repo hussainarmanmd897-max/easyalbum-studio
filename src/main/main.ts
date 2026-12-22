@@ -55,6 +55,7 @@ import {
   inspectMarketPsd,
   listAllTemplates,
   saveSheetAsTemplate,
+  updateTemplateMeta,
 } from './psdEngine';
 import { deleteProject, listProjects, saveProject } from './projectStore';
 import { batchExportSheets } from './exportEngine';
@@ -209,6 +210,13 @@ ipcMain.handle(
 ipcMain.handle('templates:delete', async (_e, templateId: string) => {
   return deleteTemplateById(templateId);
 });
+
+ipcMain.handle(
+  'templates:updateMeta',
+  (_e, params: { templateId: string; name?: string; categoryLabel?: string; occasion?: OccasionCategory }) => {
+    return updateTemplateMeta(params);
+  }
+);
 
 ipcMain.handle('fonts:list', () => registerAllCustomFonts());
 ipcMain.handle('fonts:install', (_e, filePaths: string[]) => installCustomFontFiles(filePaths));

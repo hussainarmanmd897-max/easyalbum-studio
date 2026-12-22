@@ -285,6 +285,11 @@ const browserApi: DesktopApi = {
     });
     return res.ok;
   },
+  updateTemplateMeta: (params) =>
+    apiFetch('/api/templates/update', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>
     apiFetch('/api/fonts/install', {

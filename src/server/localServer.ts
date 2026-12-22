@@ -49,6 +49,7 @@ import {
   inspectMarketPsd,
   listAllTemplates,
   saveSheetAsTemplate,
+  updateTemplateMeta,
 } from '../main/psdEngine';
 import {
   AccessUserStatus,
@@ -490,6 +491,16 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/templates/delete' && req.method === 'POST') {
       const { templateId } = await readJsonBody<{ templateId: string }>(req);
       sendJson(res, 200, { ok: deleteTemplateById(templateId) });
+      return;
+    }
+    if (pathname === '/api/templates/update' && req.method === 'POST') {
+      const body = await readJsonBody<{
+        templateId: string;
+        name?: string;
+        categoryLabel?: string;
+        occasion?: OccasionCategory;
+      }>(req);
+      sendJson(res, 200, updateTemplateMeta(body));
       return;
     }
     if (pathname === '/api/fonts' && req.method === 'GET') {
