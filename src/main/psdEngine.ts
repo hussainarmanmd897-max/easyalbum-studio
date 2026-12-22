@@ -16,6 +16,7 @@ import {
   AlbumSheet,
   AlbumTemplate,
   BatchPsdImportProgress,
+  CustomSlotRect,
   OccasionCategory,
   ParsedPsdInspection,
   ParsedPsdLayerInfo,
@@ -217,6 +218,140 @@ function isDescendantPath(ancestorPath: number[], candidatePath: number[]): bool
     if (ancestorPath[i] !== candidatePath[i]) return false;
   }
   return true;
+}
+
+/**
+ * Measures tight bounding box & fill density of visible non-transparent pixels
+ * (intersected with grayscale layer mask when present). Crucial when photographers
+ * apply a full-canvas Layer Mask or soft feather eraser so a right/left couple
+ * portrait's bounds aren't reported as 100% of the spread.
+ */
+function getEffectiveNodeBounds(node: FlatLayerNode): {
+  bounds: LayerRect;
+  fillRatio: number;
+  hasPixelData: boolean;
+} {
+  const baseBounds = getNodeBounds(node);
+  const layer = node.layer;
+  const mask = layer.mask && !layer.mask.disabled ? layer.mask : undefined;
+  const lCan = !node.isGroup ? (layer.canvas as unknown as Canvas | undefined) : undefined;
+  const mCan = mask?.canvas as unknown as Canvas | undefined;
+
+  if ((!lCan || lCan.width === 0 || lCan.height === 0) && (!mCan || mCan.width === 0 || mCan.height === 0)) {
+    return { bounds: baseBounds, fillRatio: 1, hasPixelData: false };
+  }
+
+  const scanRect = baseBounds.width > 0 && baseBounds.height > 0 ? baseBounds : {
+    left: lCan ? (layer.left ?? 0) : (mask?.left ?? 0),
+    top: lCan ? (layer.top ?? 0) : (mask?.top ?? 0),
+    width: lCan ? lCan.width : (mCan?.width ?? 0),
+    height: lCan ? lCan.height : (mCan?.height ?? 0),
+  };
+
+  if (scanRect.width <= 4 || scanRect.height <= 4) {
+    return { bounds: scanRect, fillRatio: 1, hasPixelData: false };
+  }
+
+  const lLeft = layer.left ?? scanRect.left;
+  const lTop = layer.top ?? scanRect.top;
+  const lData = lCan ? lCan.getContext('2d').getImageData(0, 0, lCan.width, lCan.height).data : null;
+
+  const mLeft = mask?.left ?? lLeft;
+  const mTop = mask?.top ?? lTop;
+  const mDefault = mask ? (mask.defaultColor === 255 ? 255 : 0) : 255;
+  const mData = mCan ? mCan.getContext('2d').getImageData(0, 0, mCan.width, mCan.height).data : null;
+
+  const step = Math.max(2, Math.floor(Math.max(scanRect.width, scanRect.height) / 360));
+  const threshold = 16;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let opaqueSamples = 0;
+
+  for (let sy = scanRect.top; sy < scanRect.top + scanRect.height; sy += step) {
+    for (let sx = scanRect.left; sx < scanRect.left + scanRect.width; sx += step) {
+      let a = 255;
+      if (lData && lCan) {
+        const lx = sx - lLeft;
+        const ly = sy - lTop;
+        if (lx < 0 || ly < 0 || lx >= lCan.width || ly >= lCan.height) continue;
+        a = lData[(ly * lCan.width + lx) * 4 + 3];
+        if (a < threshold) continue;
+      }
+      if (mask) {
+        let ma = mDefault;
+        if (mData && mCan) {
+          const mx = sx - mLeft;
+          const my = sy - mTop;
+          if (mx >= 0 && my >= 0 && mx < mCan.width && my < mCan.height) {
+            ma = mData[(my * mCan.width + mx) * 4];
+          }
+        }
+        if (ma < threshold) continue;
+      }
+      opaqueSamples++;
+      if (sx < minX) minX = sx;
+      if (sy < minY) minY = sy;
+      if (sx + step > maxX) maxX = sx + step;
+      if (sy + step > maxY) maxY = sy + step;
+    }
+  }
+
+  if (opaqueSamples === 0 || !Number.isFinite(minX)) {
+    return { bounds: scanRect, fillRatio: 0, hasPixelData: true };
+  }
+
+  const tight: LayerRect = {
+    left: Math.max(scanRect.left, Math.round(minX)),
+    top: Math.max(scanRect.top, Math.round(minY)),
+    width: Math.min(scanRect.width, Math.max(1, Math.round(maxX - minX))),
+    height: Math.min(scanRect.height, Math.max(1, Math.round(maxY - minY))),
+  };
+  const gridCols = Math.max(1, Math.ceil(tight.width / step));
+  const gridRows = Math.max(1, Math.ceil(tight.height / step));
+  const fillRatio = Math.min(1, opaqueSamples / (gridCols * gridRows));
+
+  return { bounds: tight, fillRatio, hasPixelData: true };
+}
+
+function renderSoftFeatheredMaskCanvas(width: number, height: number, featherPct = 14): Canvas {
+  const mw = Math.max(1, Math.round(width));
+  const mh = Math.max(1, Math.round(height));
+  const c = createCanvas(mw, mh);
+  const ctx = c.getContext('2d');
+  const pct = Math.max(0, Math.min(40, featherPct)) / 100;
+
+  if (pct <= 0.01) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, mw, mh);
+    return c;
+  }
+
+  // Smooth inward feather on all four edges so baked portraits blend cleanly into any PSD backdrop
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, mw, mh);
+
+  const fx = Math.max(4, Math.round(mw * pct));
+  const fy = Math.max(4, Math.round(mh * pct));
+
+  const applyEdge = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(1, 'rgba(255,255,255,1)');
+    ctx.fillStyle = g;
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.restore();
+  };
+
+  applyEdge(0, 0, fx, 0, 0, 0, fx, mh);
+  applyEdge(mw, 0, mw - fx, 0, mw - fx, 0, fx, mh);
+  applyEdge(0, 0, 0, fy, 0, 0, mw, fy);
+  applyEdge(0, mh, 0, mh - fy, 0, mh - fy, mw, fy);
+  return c;
 }
 
 interface FlatLayerNode {
@@ -614,28 +749,40 @@ function compositePsdToCanvas(
 export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspection> {
   initAgPsdCanvas();
   const stat = fs.statSync(psdPath);
+  const isLowMemCloud =
+    !!process.env.RENDER ||
+    process.env.EASYALBUM_LOW_MEM === '1' ||
+    os.totalmem() <= 1.2 * 1024 * 1024 * 1024;
+
   let buffer: Buffer | null = fs.readFileSync(psdPath);
-
-  // Fast & low-memory inspect pass: read layer structure + Photoshop composite first!
-  // This uses <40 MB RAM even on 150 MB 12x36 wedding PSDs and finishes in ~100ms.
-  let psd = readPsdSafe(buffer, {
-    skipCompositeImageData: false,
-    skipLayerImageData: true,
-  });
-
+  let psd: Psd;
   let layersLoaded = false;
-  if (!psd.canvas) {
-    // Saved without Maximize Compatibility (or synthetic PSD): load layer image data to render preview
+
+  if (!isLowMemCloud && stat.size <= 45 * 1024 * 1024) {
+    // On desktop / local studio PCs, load layer pixel & mask data once so full-canvas feathered couple masks shrink accurately
     psd = readPsdSafe(buffer, {
       skipCompositeImageData: false,
       skipLayerImageData: false,
     });
     layersLoaded = true;
+  } else {
+    // Fast & low-memory inspect pass on 512MB cloud or huge >45MB PSDs
+    psd = readPsdSafe(buffer, {
+      skipCompositeImageData: false,
+      skipLayerImageData: true,
+    });
+    if (!psd.canvas) {
+      psd = readPsdSafe(buffer, {
+        skipCompositeImageData: false,
+        skipLayerImageData: false,
+      });
+      layersLoaded = true;
+    }
   }
   buffer = null;
 
-  // Cache only if layer pixels are loaded & file is modest (< 30 MB) to prevent 512MB cloud OOM
-  if (layersLoaded && stat.size <= 30 * 1024 * 1024) {
+  // Cache decoded PSD when layer pixels are loaded & size is modest so import doesn't parse twice
+  if (layersLoaded && stat.size <= 45 * 1024 * 1024) {
     lastParsedPsdCache = { path: psdPath, psd };
   } else {
     lastParsedPsdCache = null;
@@ -643,6 +790,12 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
 
   const canvasArea = Math.max(1, psd.width * psd.height);
   const flat = flattenLayerTree(psd.children);
+
+  // Compute effective (tight opaque + masked) bounds once per layer when pixel data is available
+  const effectiveMap = new Map<string, { bounds: LayerRect; fillRatio: number; hasPixelData: boolean }>();
+  for (const node of flat) {
+    effectiveMap.set(node.id, getEffectiveNodeBounds(node));
+  }
 
   const demoClippedIds = new Set<string>();
   const autoSlotIds = new Set<string>();
@@ -654,7 +807,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     if (node.hiddenInTree || node.layer.clipping) return;
     const nextNodes = collectClippedFollowers(node);
     if (nextNodes.length > 0) {
-      const bounds = getNodeBounds(node);
+      const bounds = effectiveMap.get(node.id)!.bounds;
       const vis = clipRectToDoc(bounds, psd.width, psd.height);
       const areaRatio = (vis.width * vis.height) / canvasArea;
       if (areaRatio > 0.01 && areaRatio < 0.96) {
@@ -671,7 +824,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   // Pass 1b: Hybrid non-clipped photo slots (masked cutouts, Smart Objects, named couple/bride portraits,
   // or masked Groups — runs EVEN when Pass 1 already detected clipping-mask frames on the same spread)
   flat.forEach((node, idx) => {
-    if (autoSlotIds.size >= 10) return;
+    if (autoSlotIds.size >= 12) return;
     if (
       autoSlotIds.has(node.id) ||
       demoClippedIds.has(node.id) ||
@@ -687,7 +840,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     // Solid vector blocks / border strokes without clipping followers above are graphic accents, not slots
     if (node.layer.vectorFill || node.layer.vectorStroke) return;
 
-    // Groups are eligible only when masked directly and not wrapping an existing detected slot
+    // Groups are eligible when masked directly and not wrapping an existing detected slot
     const masked = hasUsableMask(node.layer);
     if (node.isGroup) {
       if (!masked) return;
@@ -701,18 +854,24 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     if (blend !== 'normal' && blend !== 'pass through') return;
 
     const name = node.layer.name || '';
-    if (isLikelyNonSlotName(name)) return;
+    const isSlotNamed = isLikelySlotName(name);
+    const isPureDecorName = /\b(bokeh|flare|watermark|text|title|vignette|shadow|logo|ribbon|particle)\b/i.test(name);
+    if (isPureDecorName && !isSlotNamed) return;
+    if (!isSlotNamed && !masked && !node.layer.placedLayer && isLikelyNonSlotName(name)) return;
 
-    const rawBounds = getNodeBounds(node);
-    const vis = clipRectToDoc(rawBounds, psd.width, psd.height);
+    const eff = effectiveMap.get(node.id)!;
+    const vis = clipRectToDoc(eff.bounds, psd.width, psd.height);
     if (vis.width <= 12 || vis.height <= 12) return;
+    if (eff.hasPixelData && eff.fillRatio < 0.16) return;
 
     const visArea = vis.width * vis.height;
     const visAreaRatio = visArea / canvasArea;
-    if (visAreaRatio < 0.05 || visAreaRatio > 0.78) return;
+    if (visAreaRatio < 0.045 || visAreaRatio > 0.86) return;
 
-    // Reject full-spread canvas backgrounds & narrow divider strips
-    if (vis.width >= psd.width * 0.88 && vis.height >= psd.height * 0.84) return;
+    const isBottomRoot = node.depth === 0 && node.siblingIndex === 0;
+    const fullSpread = vis.width >= psd.width * 0.90 && vis.height >= psd.height * 0.88;
+    if (fullSpread && (isBottomRoot || !masked)) return;
+
     const aspect = vis.width / Math.max(1, vis.height);
     if (aspect < 0.14 || aspect > 7.0) return;
 
@@ -724,17 +883,17 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     });
     if (enclosesLowerSlot) return;
 
-    const isBottomRoot = node.depth === 0 && node.siblingIndex === 0;
-    const isSlotNamed = isLikelySlotName(name);
     const isSmartObject = !!node.layer.placedLayer;
+    const isPartialSideBottomLayer = isBottomRoot && vis.width < psd.width * 0.82 && !isLikelyNonSlotName(name);
 
-    if (isBottomRoot && !masked && !isSmartObject && !isSlotNamed) return;
+    if (isBottomRoot && !masked && !isSmartObject && !isSlotNamed && !isPartialSideBottomLayer) return;
 
     const qualifies =
-      (isSlotNamed && visAreaRatio >= 0.05) ||
-      (masked && visAreaRatio >= 0.065) ||
-      (isSmartObject && visAreaRatio >= 0.075) ||
-      (!node.isGroup && (node.siblingIndex > 0 || node.depth > 0) && visAreaRatio >= 0.15 && visAreaRatio <= 0.74);
+      (isSlotNamed && visAreaRatio >= 0.045) ||
+      (masked && visAreaRatio >= 0.06) ||
+      (isSmartObject && visAreaRatio >= 0.07) ||
+      (isPartialSideBottomLayer && visAreaRatio >= 0.14) ||
+      (!node.isGroup && (node.siblingIndex > 0 || node.depth > 0) && visAreaRatio >= 0.13 && visAreaRatio <= 0.80);
 
     if (qualifies) {
       autoSlotIds.add(node.id);
@@ -746,7 +905,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   if (autoSlotIds.size === 0) {
     for (const node of flat) {
       if (node.isGroup || node.hiddenInTree || node.layer.clipping || node.layer.text || node.layer.vectorFill) continue;
-      const bounds = getNodeBounds(node);
+      const bounds = effectiveMap.get(node.id)!.bounds;
       const areaRatio = (bounds.width * bounds.height) / canvasArea;
       const name = node.layer.name || '';
       if (areaRatio >= 0.02 && areaRatio <= 0.85 && isLikelySlotName(name)) {
@@ -759,7 +918,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   if (autoSlotIds.size === 0) {
     for (const node of flat) {
       if (node.isGroup || node.hiddenInTree || node.layer.clipping || node.layer.text || node.layer.vectorFill) continue;
-      const bounds = getNodeBounds(node);
+      const bounds = effectiveMap.get(node.id)!.bounds;
       const areaRatio = (bounds.width * bounds.height) / canvasArea;
       const name = node.layer.name || '';
       if (areaRatio >= 0.03 && areaRatio <= 0.80 && !isLikelyNonSlotName(name)) {
@@ -769,9 +928,9 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     }
   }
 
-  const includeThumbs = layersLoaded && flat.length <= 35;
+  const includeThumbs = layersLoaded && flat.length <= 45;
   const layers: ParsedPsdLayerInfo[] = flat.map((node) => {
-    const bounds = getNodeBounds(node);
+    const bounds = effectiveMap.get(node.id)!.bounds;
     return {
       id: node.id,
       path: node.path,
@@ -1018,6 +1177,7 @@ function readPsdForTemplateExtraction(
 async function extractAndWritePsdTemplateAssets(params: {
   psd: Psd;
   selectedSlotLayerIds: string[];
+  customRects?: CustomSlotRect[];
   tplDir: string;
   compositeOnly: boolean;
 }): Promise<{
@@ -1030,7 +1190,7 @@ async function extractAndWritePsdTemplateAssets(params: {
   docHeight: number;
   dpi: number;
 }> {
-  const { psd, selectedSlotLayerIds, tplDir, compositeOnly } = params;
+  const { psd, selectedSlotLayerIds, customRects, tplDir, compositeOnly } = params;
   const flat = flattenLayerTree(psd.children);
   const selectedSet = new Set(selectedSlotLayerIds);
 
@@ -1105,12 +1265,13 @@ async function extractAndWritePsdTemplateAssets(params: {
   await canvasToSharp(bgCanvas).png({ compressionLevel: 1 }).toFile(bgPath);
   await canvasToSharp(overlayCanvas).png({ compressionLevel: 1 }).toFile(overlayPath);
 
-  // Extract slots + alpha masks (supports both leaf layers and masked Group slots)
+  // Extract slots + alpha masks (supports leaf layers, cropped masked portraits, masked Groups & custom baked cover frames)
   const slots: TemplateSlot[] = [];
   let slotNum = 1;
   for (const node of flat) {
     if (!selectedSet.has(node.id)) continue;
-    const bounds = getNodeBounds(node);
+    const rawBounds = getNodeBounds(node);
+    const bounds = getEffectiveNodeBounds(node).bounds;
     if (bounds.width <= 4 || bounds.height <= 4) continue;
 
     const slotId = `slot-${slotNum}`;
@@ -1132,7 +1293,23 @@ async function extractAndWritePsdTemplateAssets(params: {
       const mh = Math.max(1, Math.round(bounds.height * maskScale));
       const maskCanvas = createCanvas(mw, mh);
       const mctx = maskCanvas.getContext('2d');
-      mctx.drawImage(maskedSlot, 0, 0, mw, mh);
+      const rawLeft = node.layer.left ?? rawBounds.left;
+      const rawTop = node.layer.top ?? rawBounds.top;
+      const drawW =
+        maskedSlot === (node.layer.canvas as unknown as Canvas)
+          ? maskedSlot.width * maskScale
+          : maskedSlot.width;
+      const drawH =
+        maskedSlot === (node.layer.canvas as unknown as Canvas)
+          ? maskedSlot.height * maskScale
+          : maskedSlot.height;
+      mctx.drawImage(
+        maskedSlot,
+        (rawLeft - bounds.left) * maskScale,
+        (rawTop - bounds.top) * maskScale,
+        drawW,
+        drawH
+      );
       const maskFileName = `mask-${slotId}.png`;
       await canvasToSharp(maskCanvas)
         .png({ compressionLevel: 1 })
@@ -1152,6 +1329,38 @@ async function extractAndWritePsdTemplateAssets(params: {
       aspectRatio: bounds.width / Math.max(1, bounds.height),
       orientation: getOrientation(bounds.width, bounds.height),
       maskFile,
+      fitMode: 'cover',
+    });
+    slotNum++;
+  }
+
+  for (const crect of customRects || []) {
+    const rw = Math.max(16, Math.round(crect.width));
+    const rh = Math.max(16, Math.round(crect.height));
+    const rx = Math.round(crect.x);
+    const ry = Math.round(crect.y);
+    const featherPct = crect.featherPct ?? 14;
+    const slotId = `slot-${slotNum}`;
+    const maskScale = Math.min(1800 / Math.max(1, rw), 1);
+    const softMask = renderSoftFeatheredMaskCanvas(rw * maskScale, rh * maskScale, featherPct);
+    const maskFileName = `mask-${slotId}.png`;
+    await canvasToSharp(softMask)
+      .png({ compressionLevel: 1 })
+      .toFile(path.join(tplDir, maskFileName));
+
+    slots.push({
+      id: slotId,
+      name: crect.name?.trim() || `Custom Photo ${slotNum}`,
+      layerPath: [],
+      clippedLayerPaths: [],
+      x: rx,
+      y: ry,
+      width: rw,
+      height: rh,
+      aspectRatio: rw / Math.max(1, rh),
+      orientation: getOrientation(rw, rh),
+      maskFile: maskFileName,
+      featherPct,
       fitMode: 'cover',
     });
     slotNum++;
@@ -1972,12 +2181,56 @@ export function updateTemplateMeta(params: {
 }
 
 /**
+ * Inspects an already-imported template's source PSD so users can view/toggle every layer
+ * or cover baked-in photos interactively.
+ */
+export async function inspectExistingTemplatePsd(
+  templateId: string
+): Promise<ParsedPsdInspection | null> {
+  const safeId = path.basename(templateId || '').trim();
+  if (!safeId || safeId !== templateId) return null;
+  const templatesRoot = path.resolve(getTemplatesDir());
+  const tplDir = path.resolve(templatesRoot, safeId);
+  if (!tplDir.startsWith(`${templatesRoot}${path.sep}`)) return null;
+
+  const jsonPath = path.join(tplDir, 'template.json');
+  if (!fs.existsSync(jsonPath)) return null;
+  const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+  const psdPath = fs.existsSync(path.join(tplDir, 'source.psd'))
+    ? path.join(tplDir, 'source.psd')
+    : parsed.psdFilePath;
+  if (!psdPath || !fs.existsSync(psdPath)) return null;
+
+  const inspection = await inspectMarketPsd(psdPath);
+  const currentlyActiveLayerIds = parsed.slots
+    .filter((s) => Array.isArray(s.layerPath) && s.layerPath.length > 0)
+    .map((s) => layerIdFromPath(s.layerPath));
+  const existingCustomRects: CustomSlotRect[] = parsed.slots
+    .filter((s) => !s.layerPath || s.layerPath.length === 0)
+    .map((s) => ({
+      name: s.name,
+      x: s.x,
+      y: s.y,
+      width: s.width,
+      height: s.height,
+      featherPct: s.featherPct ?? 14,
+    }));
+
+  return {
+    ...inspection,
+    currentlyActiveLayerIds,
+    existingCustomRects,
+  };
+}
+
+/**
  * Re-runs improved slot detection on an already-imported Market PSD template in-place
  * (preserving template ID, name, category, and user-edited text layers).
  */
 export async function redetectTemplateSlotsInPlace(
   templateId: string,
-  overrideSelectedLayerIds?: string[]
+  overrideSelectedLayerIds?: string[],
+  customRects?: CustomSlotRect[]
 ): Promise<AlbumTemplate | null> {
   initAgPsdCanvas();
   const safeId = path.basename(templateId || '').trim();
@@ -1996,12 +2249,30 @@ export async function redetectTemplateSlotsInPlace(
   if (!psdPath || !fs.existsSync(psdPath)) return null;
 
   const stat = fs.statSync(psdPath);
-  const selectedSlotIds =
-    overrideSelectedLayerIds && overrideSelectedLayerIds.length > 0
-      ? overrideSelectedLayerIds
-      : (await inspectMarketPsd(psdPath)).layers
-          .filter((l) => l.autoDetectedSlot)
-          .map((l) => l.id);
+  const hasExplicitSelection =
+    Array.isArray(overrideSelectedLayerIds) &&
+    (overrideSelectedLayerIds.length > 0 || (customRects && customRects.length > 0));
+
+  const selectedSlotIds = hasExplicitSelection
+    ? overrideSelectedLayerIds!
+    : (await inspectMarketPsd(psdPath)).layers
+        .filter((l) => l.autoDetectedSlot)
+        .map((l) => l.id);
+
+  // Preserve previously saved custom cover frames unless caller explicitly passes updated list
+  const effectiveCustomRects: CustomSlotRect[] =
+    customRects !== undefined
+      ? customRects
+      : parsed.slots
+          .filter((s) => !s.layerPath || s.layerPath.length === 0)
+          .map((s) => ({
+            name: s.name,
+            x: s.x,
+            y: s.y,
+            width: s.width,
+            height: s.height,
+            featherPct: s.featherPct ?? 14,
+          }));
 
   // Clean up previous mask/text image extracts before regenerating
   for (const fname of fs.readdirSync(tplDir)) {
@@ -2015,6 +2286,7 @@ export async function redetectTemplateSlotsInPlace(
   const assets = await extractAndWritePsdTemplateAssets({
     psd,
     selectedSlotLayerIds: selectedSlotIds,
+    customRects: effectiveCustomRects,
     tplDir,
     compositeOnly: extractedRead.compositeOnly,
   });

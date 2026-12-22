@@ -46,6 +46,7 @@ import {
   deleteTemplateById,
   ensureBuiltinTemplates,
   importMarketPsdTemplate,
+  inspectExistingTemplatePsd,
   inspectMarketPsd,
   listAllTemplates,
   redetectTemplateSlotsInPlace,
@@ -56,6 +57,7 @@ import {
   AccessUserStatus,
   AlbumTemplate,
   BatchPsdImportProgress,
+  CustomSlotRect,
   ExportProgressEvent,
   OccasionCategory,
 } from '../shared/types';
@@ -504,12 +506,23 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, updateTemplateMeta(body));
       return;
     }
+    if (pathname === '/api/templates/inspect-existing' && req.method === 'POST') {
+      const { templateId } = await readJsonBody<{ templateId: string }>(req);
+      const inspected = await inspectExistingTemplatePsd(templateId);
+      sendJson(res, 200, inspected);
+      return;
+    }
     if (pathname === '/api/templates/redetect-slots' && req.method === 'POST') {
-      const { templateId, overrideSelectedLayerIds } = await readJsonBody<{
+      const { templateId, overrideSelectedLayerIds, customRects } = await readJsonBody<{
         templateId: string;
         overrideSelectedLayerIds?: string[];
+        customRects?: CustomSlotRect[];
       }>(req);
-      const updated = await redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds);
+      const updated = await redetectTemplateSlotsInPlace(
+        templateId,
+        overrideSelectedLayerIds,
+        customRects
+      );
       sendJson(res, 200, updated);
       return;
     }

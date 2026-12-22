@@ -817,7 +817,9 @@ export async function exportSheetToPsd(
     const demoClippedKeys = new Set<string>();
     const slotByBaseKey = new Map<string, TemplateSlot>();
     for (const slot of template.slots) {
-      slotByBaseKey.set(slot.layerPath.join('.'), slot);
+      if (slot.layerPath && slot.layerPath.length > 0) {
+        slotByBaseKey.set(slot.layerPath.join('.'), slot);
+      }
       for (const cp of slot.clippedLayerPaths || []) {
         demoClippedKeys.add(cp.join('.'));
       }
@@ -899,6 +901,26 @@ export async function exportSheetToPsd(
     psd.width = targetW;
     psd.height = targetH;
     psd.children = (await rebuildWithUserPhotos(psd.children)) || [];
+
+    // Insert any custom feathered cover slots (added when PSD baked photo onto background)
+    for (const slot of template.slots) {
+      if (slot.layerPath && slot.layerPath.length > 0) continue;
+      const placement = sheet.placements[slot.id];
+      const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
+      if (!photo || !fs.existsSync(photo.filePath)) continue;
+      const sw = Math.max(1, Math.round(slot.width * scaleX));
+      const sh = Math.max(1, Math.round(slot.height * scaleY));
+      const customTplDir = path.dirname(template.psdFilePath);
+      const maskPath = slot.maskFile ? path.join(customTplDir, slot.maskFile) : undefined;
+      const slotCanvas = await renderPlacedPhotoCanvas(photo, sw, sh, placement, maskPath);
+      psd.children.push({
+        name: `${slot.name} — ${photo.fileName}`,
+        left: Math.round(slot.x * scaleX),
+        top: Math.round(slot.y * scaleY),
+        opacity: typeof placement.opacity === 'number' ? placement.opacity : 1,
+        canvas: slotCanvas as unknown as HTMLCanvasElement,
+      });
+    }
 
     // Sync Custom Sheet Background Tint if set
     if (sheet.customBgColor) {

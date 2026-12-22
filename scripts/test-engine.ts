@@ -23,6 +23,7 @@ import {
   ensureBuiltinTemplates,
   importMarketPsdTemplate,
   initAgPsdCanvas,
+  inspectExistingTemplatePsd,
   inspectMarketPsd,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
@@ -590,6 +591,78 @@ async function main() {
   const groupMaskFile = rescanned!.slots.find((s) => s.name === 'Bride Cutout Group')?.maskFile;
   assert(groupMaskFile && fs.existsSync(path.join(path.dirname(rescanned!.psdFilePath), groupMaskFile)), 'Group slot must generate mask-slot PNG');
   console.log('   OK: Hybrid Overlapping Market PSD Detection & Re-Scan verified (4/4 slots detected).');
+
+  console.log('10) Verifying Full-Canvas Masked Couple Bounds Shrinking & Baked Photo Cover Frame...');
+  const fcW = 1800;
+  const fcH = 600;
+  const fcComp = createCanvas(fcW, fcH);
+  fcComp.getContext('2d').fillStyle = '#09090b';
+  fcComp.getContext('2d').fillRect(0, 0, fcW, fcH);
+  const fcBg = createCanvas(fcW, fcH);
+  fcBg.getContext('2d').fillStyle = '#09090b';
+  fcBg.getContext('2d').fillRect(0, 0, fcW, fcH);
+
+  // Designer placed full-canvas couple photo (0..1800) with black mask on left half (0..820)
+  // and named it "BG Couple" — previously failed BOTH visAreaRatio & nonSlotName checks!
+  const fcCouple = createCanvas(fcW, fcH);
+  fcCouple.getContext('2d').fillStyle = '#fb923c';
+  fcCouple.getContext('2d').fillRect(0, 0, fcW, fcH);
+  const fcMask = createCanvas(fcW, fcH);
+  const fmCtx = fcMask.getContext('2d');
+  fmCtx.fillStyle = '#000000';
+  fmCtx.fillRect(0, 0, fcW, fcH);
+  fmCtx.fillStyle = '#ffffff';
+  fmCtx.fillRect(820, 0, fcW - 820, fcH);
+
+  const fcPsd: Psd = {
+    width: fcW,
+    height: fcH,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: fcComp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Background', left: 0, top: 0, right: fcW, bottom: fcH, canvas: fcBg as unknown as HTMLCanvasElement },
+      { name: 'Frame 1', left: 80, top: 100, right: 380, bottom: 480, canvas: heart1Base as unknown as HTMLCanvasElement },
+      { name: 'Demo 1', left: 80, top: 100, right: 380, bottom: 480, clipping: true, canvas: heart1Demo as unknown as HTMLCanvasElement },
+      {
+        name: 'BG Couple',
+        left: 0,
+        top: 0,
+        right: fcW,
+        bottom: fcH,
+        canvas: fcCouple as unknown as HTMLCanvasElement,
+        mask: { left: 0, top: 0, right: fcW, bottom: fcH, defaultColor: 0, canvas: fcMask as unknown as HTMLCanvasElement },
+      },
+    ],
+  };
+
+  const fcPsdPath = path.join(tmpDir, 'full_canvas_masked_couple.psd');
+  fs.writeFileSync(fcPsdPath, Buffer.from(writePsdBuffer(fcPsd)));
+  const fcInspection = await inspectMarketPsd(fcPsdPath);
+  const bgCoupleLayer = fcInspection.layers.find((l) => l.name === 'BG Couple');
+  assert(bgCoupleLayer, 'BG Couple layer must exist in inspection');
+  assert(
+    bgCoupleLayer!.autoDetectedSlot === true,
+    'Full-canvas masked BG Couple must be autoDetectedSlot=true'
+  );
+  assert(
+    bgCoupleLayer!.left >= 800 && bgCoupleLayer!.width <= 1020,
+    `Expected tight mask bounds around right half (>=800, <=1020px), got left=${bgCoupleLayer!.left}, width=${bgCoupleLayer!.width}`
+  );
+
+  // Test inspectExistingTemplatePsd + custom feathered cover frame for baked photos
+  const customUpdated = await redetectTemplateSlotsInPlace(
+    partialImported.id,
+    rescanned!.slots.map((s) => `L-${s.layerPath.join('.')}`),
+    [{ name: 'Right Baked Couple', x: 800, y: 0, width: 1000, height: 600, featherPct: 16 }]
+  );
+  assert(customUpdated !== null && customUpdated.slots.length === 5, 'Should include 4 PSD slots + 1 custom cover frame');
+  const existingInsp = await inspectExistingTemplatePsd(partialImported.id);
+  assert(existingInsp !== null);
+  assert.strictEqual(existingInsp!.currentlyActiveLayerIds?.length, 4);
+  assert.strictEqual(existingInsp!.existingCustomRects?.length, 1);
+  console.log('   OK: Tight mask bounds shrinking & baked-photo Cover Frame verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

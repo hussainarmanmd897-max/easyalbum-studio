@@ -56,7 +56,18 @@ export interface TemplateSlot {
   /** Optional relative path to PNG alpha mask extracted from irregular PSD shape/mask */
   maskFile?: string;
   /** Optional relative path to rendered frame/decor above this slot */
+  /** Optional soft edge feather percentage for custom cover frames */
+  featherPct?: number;
   fitMode: 'cover' | 'contain';
+}
+
+export interface CustomSlotRect {
+  name?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  featherPct?: number;
 }
 
 export interface AlbumTemplate {
@@ -120,6 +131,8 @@ export interface ParsedPsdInspection {
   previewDataUrl: string;
   layers: ParsedPsdLayerInfo[];
   detectedSlotLayerIds: string[];
+  currentlyActiveLayerIds?: string[];
+  existingCustomRects?: CustomSlotRect[];
 }
 
 export interface PhotoItem {

@@ -53,6 +53,7 @@ import {
   AuthStatus,
   ColorPreset,
   CustomFontItem,
+  CustomSlotRect,
   OCCASION_CATEGORIES,
   OccasionCategory,
   PhotoAdjustments,
@@ -69,6 +70,7 @@ import { MarketPsdModal } from './components/MarketPsdModal';
 import { PhotoEditorInspector } from './components/PhotoEditorInspector';
 import { ProjectDashboard } from './components/ProjectDashboard';
 import { PsdLibraryStudio } from './components/PsdLibraryStudio';
+import { PsdSlotFixerModal } from './components/PsdSlotFixerModal';
 import { SaveTemplateModal } from './components/SaveTemplateModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SheetCanvas } from './components/SheetCanvas';
@@ -76,7 +78,7 @@ import { SlotPhotoPickerModal } from './components/SlotPhotoPickerModal';
 import { SpotRetouchModal } from './components/SpotRetouchModal';
 import { UserManualModal } from './components/UserManualModal';
 import { albumApi } from './api';
-import { mediaUrl } from './media';
+import { bumpMediaCache, mediaUrl } from './media';
 
 export default function App() {
   const [projects, setProjects] = useState<AlbumProject[]>([]);
@@ -121,6 +123,7 @@ export default function App() {
   const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [isPsMenuOpen, setIsPsMenuOpen] = useState(false);
   const [pickerSlotId, setPickerSlotId] = useState<string | null>(null);
+  const [fixingSlotTemplate, setFixingSlotTemplate] = useState<AlbumTemplate | null>(null);
   const [copiedAdjustments, setCopiedAdjustments] = useState<PhotoAdjustments | null>(null);
   const [historyPast, setHistoryPast] = useState<AlbumProject[]>([]);
   const [historyFuture, setHistoryFuture] = useState<AlbumProject[]>([]);
@@ -1029,13 +1032,22 @@ export default function App() {
   );
 
   const handleRedetectTemplateSlots = useCallback(
-    async (tpl: AlbumTemplate) => {
+    async (
+      tpl: AlbumTemplate,
+      overrideLayerIds?: string[],
+      customRects?: CustomSlotRect[]
+    ) => {
       try {
-        const updated = await albumApi.redetectTemplateSlots(tpl.id);
+        const updated = await albumApi.redetectTemplateSlots(
+          tpl.id,
+          overrideLayerIds,
+          customRects
+        );
         if (!updated) {
           notify('Could not find original PSD file to re-scan.');
           return;
         }
+        bumpMediaCache();
         setTemplates((prev) => prev.map((x) => (x.id === tpl.id ? updated : x)));
         const proj = activeProjectRef.current;
         if (proj && proj.sheets.some((s) => s.templateId === tpl.id)) {
@@ -1051,7 +1063,7 @@ export default function App() {
           });
           await persistProject({ ...proj, sheets: nextSheets });
         }
-        notify(`Re-scanned "${updated.name}" — found ${updated.slots.length} photo frame(s).`);
+        notify(`Updated "${updated.name}" — ${updated.slots.length} photo frame(s) ready!`);
       } catch (err) {
         notify(`Slot re-scan failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1576,6 +1588,7 @@ export default function App() {
           onRenameTemplate={(tpl, name) => void handleRenameTemplate(tpl, name)}
           onChangeTemplateCategory={(tpl, occ, lbl) => void handleChangeTemplateCategory(tpl, occ, lbl)}
           onRedetectSlots={(tpl) => handleRedetectTemplateSlots(tpl)}
+          onOpenSlotFixer={(tpl) => setFixingSlotTemplate(tpl)}
           onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
           onUseTemplateWithText={(tpl, texts, target) => void handleUseTemplateWithText(tpl, texts, target)}
         />
@@ -2004,6 +2017,17 @@ export default function App() {
                       ? `Edit Text (${activeSheet.textOverlays.length})`
                       : '+ Text'}
                   </button>
+                  {activeTemplate.source === 'market-psd' && (
+                    <button
+                      type="button"
+                      onClick={() => setFixingSlotTemplate(activeTemplate)}
+                      className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                      title="Pick missed couple/portrait PSD layers or add a cover frame over a baked photo"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-emerald-400" />
+                      Fix Slots ({activeTemplate.slots.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsSaveTemplateOpen(true)}
@@ -2409,6 +2433,12 @@ export default function App() {
         defaultOccasion={activeSheet?.occasion || activeProject.occasion}
         onSave={handleSaveCurrentSheetAsTemplate}
         onClose={() => setIsSaveTemplateOpen(false)}
+      />
+
+      <PsdSlotFixerModal
+        template={fixingSlotTemplate}
+        onClose={() => setFixingSlotTemplate(null)}
+        onSaveSlots={handleRedetectTemplateSlots}
       />
 
       <SlotPhotoPickerModal

@@ -52,6 +52,7 @@ import {
   ensureBuiltinTemplates,
   importMarketPsdTemplate,
   ImportMarketPsdParams,
+  inspectExistingTemplatePsd,
   inspectMarketPsd,
   listAllTemplates,
   redetectTemplateSlotsInPlace,
@@ -220,9 +221,16 @@ ipcMain.handle(
 );
 
 ipcMain.handle(
+  'templates:inspectExisting',
+  (_e, templateId: string) => {
+    return inspectExistingTemplatePsd(templateId);
+  }
+);
+
+ipcMain.handle(
   'templates:redetectSlots',
-  (_e, templateId: string, overrideSelectedLayerIds?: string[]) => {
-    return redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds);
+  (_e, templateId: string, overrideSelectedLayerIds?: string[], customRects?: import('../shared/types').CustomSlotRect[]) => {
+    return redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds, customRects);
   }
 );
 

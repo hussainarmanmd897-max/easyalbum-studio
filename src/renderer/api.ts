@@ -247,6 +247,11 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify({ psdPath }),
     }),
+  inspectTemplatePsd: (templateId) =>
+    apiFetch('/api/templates/inspect-existing', {
+      method: 'POST',
+      body: JSON.stringify({ templateId }),
+    }),
   importMarketPsd: (params) =>
     apiFetch('/api/templates/import-market-psd', {
       method: 'POST',
@@ -290,10 +295,10 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  redetectTemplateSlots: (templateId, overrideSelectedLayerIds) =>
+  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects) =>
     apiFetch('/api/templates/redetect-slots', {
       method: 'POST',
-      body: JSON.stringify({ templateId, overrideSelectedLayerIds }),
+      body: JSON.stringify({ templateId, overrideSelectedLayerIds, customRects }),
     }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>

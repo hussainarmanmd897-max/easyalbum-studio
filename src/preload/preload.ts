@@ -9,6 +9,7 @@ import {
   AuthStatus,
   BatchPsdImportProgress,
   CustomFontItem,
+  CustomSlotRect,
   ExportProgressEvent,
   ExportRequest,
   ExportResultItem,
@@ -34,6 +35,7 @@ export interface DesktopApi {
   importPhotoFiles: (filePaths: string[], occasion: OccasionCategory) => Promise<PhotoItem[]>;
   listTemplates: () => Promise<AlbumTemplate[]>;
   inspectPsd: (psdPath: string) => Promise<ParsedPsdInspection>;
+  inspectTemplatePsd: (templateId: string) => Promise<ParsedPsdInspection | null>;
   importMarketPsd: (params: ImportMarketPsdParams) => Promise<AlbumTemplate>;
   importMarketPsdFolder: (
     folderPath: string,
@@ -48,7 +50,8 @@ export interface DesktopApi {
   }) => Promise<AlbumTemplate | null>;
   redetectTemplateSlots: (
     templateId: string,
-    overrideSelectedLayerIds?: string[]
+    overrideSelectedLayerIds?: string[],
+    customRects?: CustomSlotRect[]
   ) => Promise<AlbumTemplate | null>;
   onPsdImportProgress: (cb: (ev: BatchPsdImportProgress) => void) => () => void;
   listFonts: () => Promise<CustomFontItem[]>;
@@ -109,13 +112,14 @@ const api: DesktopApi = {
     ipcRenderer.invoke('photos:importFiles', filePaths, occasion),
   listTemplates: () => ipcRenderer.invoke('templates:list'),
   inspectPsd: (psdPath) => ipcRenderer.invoke('templates:inspectPsd', psdPath),
+  inspectTemplatePsd: (templateId) => ipcRenderer.invoke('templates:inspectExisting', templateId),
   importMarketPsd: (params) => ipcRenderer.invoke('templates:importMarketPsd', params),
   importMarketPsdFolder: (folderPath, defaultOccasion) =>
     ipcRenderer.invoke('templates:importMarketPsdFolder', folderPath, defaultOccasion),
   deleteTemplate: (templateId) => ipcRenderer.invoke('templates:delete', templateId),
   updateTemplateMeta: (params) => ipcRenderer.invoke('templates:updateMeta', params),
-  redetectTemplateSlots: (templateId, overrideSelectedLayerIds) =>
-    ipcRenderer.invoke('templates:redetectSlots', templateId, overrideSelectedLayerIds),
+  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects) =>
+    ipcRenderer.invoke('templates:redetectSlots', templateId, overrideSelectedLayerIds, customRects),
   onPsdImportProgress: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
     ipcRenderer.on('templates:importProgress', listener);
