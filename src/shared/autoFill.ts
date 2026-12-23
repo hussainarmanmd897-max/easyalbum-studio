@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { DEFAULT_ADJUSTMENTS } from './presets';
+import { cloneTemplateDesignElements } from './sheetLayout';
 import {
   AlbumSheet,
   AlbumTemplate,
@@ -153,6 +154,8 @@ export function autoGenerateSheets(params: {
       placements,
       textOverlays: cloneTemplateTextOverlays(chosenTemplate),
       psdTextSynced: true,
+      elements: cloneTemplateDesignElements(chosenTemplate),
+      elementsSynced: Boolean(chosenTemplate.elementsSynced && chosenTemplate.designElements?.length),
     });
 
     sheetNo++;

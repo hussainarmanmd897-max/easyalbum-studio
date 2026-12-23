@@ -1,29 +1,44 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ClipboardCopy,
   ClipboardPaste,
+  Copy,
   Eraser,
+  Eye,
+  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  ImagePlus,
+  Layers,
   Lock,
   Palette,
   RotateCcw,
   RotateCw,
+  Shapes,
   Sliders,
   Sparkles,
   Trash2,
   Type,
+  Unlock,
 } from 'lucide-react';
 import { DEFAULT_ADJUSTMENTS } from '../../shared/presets';
+import { resolveEffectiveSlots } from '../../shared/sheetLayout';
 import {
   AlbumSheet,
+  AlbumTemplate,
   ColorPreset,
   CustomFontItem,
+  DesignElement,
+  DesignShapeType,
+  ElementBlendMode,
   PhotoAdjustments,
   PhotoItem,
   SheetColorGrade,
   SkinSmoothLevel,
   SlotPlacement,
+  SlotTransformOverride,
   TextOverlay,
 } from '../../shared/types';
 
@@ -109,13 +124,27 @@ import { mediaUrl } from '../media';
 
 interface PhotoEditorInspectorProps {
   activeSheet: AlbumSheet | null;
+  activeTemplate?: AlbumTemplate;
   selectedSlotId: string | null;
   selectedTextId?: string | null;
+  selectedElementId?: string | null;
   selectedPlacement: SlotPlacement | undefined;
   selectedPhoto: PhotoItem | undefined;
   copiedAdjustments: PhotoAdjustments | null;
   onCopyAdjustments: (adj: PhotoAdjustments) => void;
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
+  onUpdateSlotOverride?: (slotId: string, patch: Partial<SlotTransformOverride>) => void;
+  onDeleteOrHideSlot?: (slotId: string) => void;
+  onAddExtraSlot?: (shapePreset: 'rect' | 'rounded' | 'circle') => void;
+  onSelectSlot?: (slotId: string | null) => void;
+  onSelectElement?: (elId: string | null) => void;
+  onAddShapeElement?: (shapeType: DesignShapeType) => void;
+  onUpdateElement?: (elId: string, patch: Partial<DesignElement>) => void;
+  onDuplicateElement?: (elId: string) => void;
+  onDeleteElement?: (elId: string) => void;
+  onHideElementAcrossAll?: (el: DesignElement) => void;
+  onUnpackTemplateElements?: () => void;
+  unpackingElements?: boolean;
   onApplyAdjustmentsToSheet: (adj: PhotoAdjustments) => void;
   onUpdateSheet: (sheetId: string, updater: (s: AlbumSheet) => AlbumSheet) => void;
   onAddTextOverlay: (presetText?: string, patch?: Partial<TextOverlay>) => void;
@@ -126,9 +155,10 @@ interface PhotoEditorInspectorProps {
   onDeleteCustomFont?: (fileName: string) => void;
   replaceBoxMode?: boolean;
   onStartReplaceBox?: () => void;
-  activeTab?: 'photo' | 'frame' | 'sheet';
-  onTabChange?: (tab: 'photo' | 'frame' | 'sheet') => void;
+  activeTab?: 'photo' | 'frame' | 'design' | 'sheet';
+  onTabChange?: (tab: 'photo' | 'frame' | 'design' | 'sheet') => void;
   isDesignLocked?: boolean;
+  onToggleDesignLock?: () => void;
   className?: string;
 }
 
@@ -157,13 +187,27 @@ const BADGE_PRESETS = [
 
 export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   activeSheet,
+  activeTemplate,
   selectedSlotId,
   selectedTextId,
+  selectedElementId,
   selectedPlacement,
   selectedPhoto,
   copiedAdjustments,
   onCopyAdjustments,
   onUpdatePlacement,
+  onUpdateSlotOverride,
+  onDeleteOrHideSlot,
+  onAddExtraSlot,
+  onSelectSlot,
+  onSelectElement,
+  onAddShapeElement,
+  onUpdateElement,
+  onDuplicateElement,
+  onDeleteElement,
+  onHideElementAcrossAll,
+  onUnpackTemplateElements,
+  unpackingElements = false,
   onApplyAdjustmentsToSheet,
   onUpdateSheet,
   onAddTextOverlay,
@@ -177,11 +221,12 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   activeTab: controlledTab,
   onTabChange,
   isDesignLocked = false,
+  onToggleDesignLock,
   className,
 }) => {
-  const [internalTab, setInternalTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const [internalTab, setInternalTab] = useState<'photo' | 'frame' | 'design' | 'sheet'>('photo');
   const tab = controlledTab ?? internalTab;
-  const setTab = (next: 'photo' | 'frame' | 'sheet') => {
+  const setTab = (next: 'photo' | 'frame' | 'design' | 'sheet') => {
     setInternalTab(next);
     onTabChange?.(next);
   };
@@ -193,6 +238,12 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   }, [selectedTextId, tab]);
 
   const adj = selectedPlacement?.adjustments || DEFAULT_ADJUSTMENTS;
+  const effectiveSlots = activeSheet && activeTemplate ? resolveEffectiveSlots(activeSheet, activeTemplate) : [];
+  const selectedSlotResolved = selectedSlotId ? effectiveSlots.find((s) => s.id === selectedSlotId) : undefined;
+  const selectedElement =
+    selectedElementId && activeSheet?.elements
+      ? activeSheet.elements.find((e) => e.id === selectedElementId)
+      : undefined;
 
   const setAdj = (patch: Partial<PhotoAdjustments>) => {
     if (!selectedSlotId) return;
@@ -209,7 +260,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
       }
     >
       {/* Inspector Tabs */}
-      <div className="grid grid-cols-3 border-b border-zinc-800 text-[11px] font-semibold">
+      <div className="grid grid-cols-4 border-b border-zinc-800 text-[10.5px] font-semibold">
         <button
           type="button"
           onClick={() => setTab('photo')}
@@ -219,8 +270,8 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <Sliders className="h-3.5 w-3.5" />
-          Photo Edit
+          <Sliders className="h-3 w-3 shrink-0" />
+          Photo
         </button>
         <button
           type="button"
@@ -231,8 +282,20 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <Palette className="h-3.5 w-3.5" />
-          Crop &amp; Frame
+          <Palette className="h-3 w-3 shrink-0" />
+          Frame
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('design')}
+          className={`flex items-center justify-center gap-1 py-2.5 transition ${
+            tab === 'design'
+              ? 'border-b-2 border-sky-400 bg-zinc-900 text-sky-300'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Shapes className="h-3 w-3 shrink-0" />
+          Design
         </button>
         <button
           type="button"
@@ -243,15 +306,27 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <Type className="h-3.5 w-3.5" />
-          Sheet &amp; Text
+          <Type className="h-3 w-3 shrink-0" />
+          Sheet
         </button>
       </div>
 
       {isDesignLocked && (
-        <div className="flex items-center gap-1.5 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[10px] font-medium text-sky-200">
-          <Lock className="h-3 w-3 shrink-0 text-sky-400" />
-          <span>Market PSD design locked — change &amp; adjust photos only</span>
+        <div className="flex items-center justify-between gap-1.5 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[10px] font-medium text-sky-200">
+          <span className="flex items-center gap-1.5">
+            <Lock className="h-3 w-3 shrink-0 text-sky-400" />
+            Layout locked (photos only)
+          </span>
+          {onToggleDesignLock && (
+            <button
+              type="button"
+              onClick={onToggleDesignLock}
+              className="flex items-center gap-1 rounded bg-sky-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950 hover:bg-sky-400"
+            >
+              <Unlock className="h-2.5 w-2.5" />
+              Unlock
+            </button>
+          )}
         </div>
       )}
 
@@ -549,6 +624,82 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </div>
                 </div>
 
+                {/* Unlocked Frame Transform (Move, Resize, Rotate, Order, Delete) */}
+                {!isDesignLocked && selectedSlotResolved && onUpdateSlotOverride && (
+                  <div className="space-y-2.5 rounded-xl border border-amber-500/25 bg-zinc-950/60 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-amber-300">
+                        Frame Transform ({selectedSlotResolved.name})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSlotOverride(selectedSlotId, {
+                            x: undefined,
+                            y: undefined,
+                            width: undefined,
+                            height: undefined,
+                            rotation: 0,
+                          })
+                        }
+                        className="text-[10px] text-zinc-400 underline hover:text-amber-300"
+                      >
+                        Reset Box
+                      </button>
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Frame Tilt / Rotation</span>
+                        <span>{selectedSlotResolved.rotation || 0}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        step={1}
+                        value={selectedSlotResolved.rotation || 0}
+                        onChange={(e) =>
+                          onUpdateSlotOverride(selectedSlotId, { rotation: Number(e.target.value) })
+                        }
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSlotOverride(selectedSlotId, {
+                            zOrder: (selectedSlotResolved.zOrder || 0) + 15,
+                          })
+                        }
+                        className="flex items-center justify-center gap-1 rounded border border-zinc-700 bg-zinc-900 py-1 hover:bg-zinc-800"
+                      >
+                        <ArrowUp className="h-3 w-3" /> Forward
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSlotOverride(selectedSlotId, {
+                            zOrder: Math.max(-50, (selectedSlotResolved.zOrder || 0) - 15),
+                          })
+                        }
+                        className="flex items-center justify-center gap-1 rounded border border-zinc-700 bg-zinc-900 py-1 hover:bg-zinc-800"
+                      >
+                        <ArrowDown className="h-3 w-3" /> Back
+                      </button>
+                      {onDeleteOrHideSlot && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteOrHideSlot(selectedSlotId)}
+                          className="flex items-center justify-center gap-1 rounded border border-red-500/35 bg-red-500/10 py-1 text-red-300 hover:bg-red-500/20"
+                        >
+                          <Trash2 className="h-3 w-3" /> Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Frame Graphics: Border, Radius, Shadow, Opacity */}
                 {isDesignLocked ? (
                   <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
@@ -654,6 +805,384 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
             ) : (
               <p className="text-[11px] text-zinc-500">Select a frame on the sheet first.</p>
             )}
+          </div>
+        )}
+
+        {tab === 'design' && activeSheet && (
+          <div className="space-y-4">
+            {/* Quick Add Photo Frames */}
+            {onAddExtraSlot && (
+              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-amber-300">
+                    + Add Photo Frame
+                  </span>
+                  <span className="text-[10px] text-zinc-500">Drag corners to resize</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => onAddExtraSlot('rect')}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-200"
+                  >
+                    <ImagePlus className="h-3 w-3 text-amber-400" />
+                    Rectangle
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAddExtraSlot('rounded')}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-200"
+                  >
+                    <ImagePlus className="h-3 w-3 text-amber-400" />
+                    Rounded
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAddExtraSlot('circle')}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-200"
+                  >
+                    <ImagePlus className="h-3 w-3 text-amber-400" />
+                    Circle
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Add Canva Design Shapes */}
+            {onAddShapeElement && (
+              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="text-[11px] font-semibold text-sky-300">
+                  + Add Shapes, Frames &amp; Dividers
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-[10px]">
+                  {(
+                    [
+                      ['rect', 'Rectangle'],
+                      ['rounded-rect', 'Card'],
+                      ['circle', 'Circle'],
+                      ['diamond', 'Diamond'],
+                      ['heart', 'Heart'],
+                      ['gold-frame', 'Gold Border'],
+                      ['line', 'Divider Line'],
+                    ] as Array<[DesignShapeType, string]>
+                  ).map(([type, label]) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => onAddShapeElement(type)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-1.5 py-1.5 font-medium text-zinc-200 hover:border-sky-400 hover:text-sky-200"
+                    >
+                      + {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Selected Design Element / Component Properties */}
+            {selectedElement && onUpdateElement ? (
+              <div className="space-y-2.5 rounded-xl border border-sky-500/40 bg-sky-950/15 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[11px] font-bold text-sky-200">
+                    {selectedElement.name}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {onDuplicateElement && (
+                      <button
+                        type="button"
+                        onClick={() => onDuplicateElement(selectedElement.id)}
+                        className="rounded p-1 text-zinc-300 hover:bg-zinc-800"
+                        title="Duplicate"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                    )}
+                    {onDeleteElement && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteElement(selectedElement.id)}
+                        className="rounded p-1 text-zinc-400 hover:bg-red-500/20 hover:text-red-300"
+                        title="Hide / Delete layer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Stack Position & Blend Mode */}
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateElement(selectedElement.id, {
+                        placementLayer:
+                          selectedElement.placementLayer === 'above-slots'
+                            ? 'below-slots'
+                            : 'above-slots',
+                      })
+                    }
+                    className="flex items-center justify-center gap-1 rounded border border-zinc-700 bg-zinc-900 py-1 font-medium text-zinc-200 hover:border-sky-400"
+                  >
+                    {selectedElement.placementLayer === 'above-slots' ? (
+                      <>
+                        <ArrowDown className="h-3 w-3 text-sky-400" /> Send Behind Photos
+                      </>
+                    ) : (
+                      <>
+                        <ArrowUp className="h-3 w-3 text-sky-400" /> Bring Above Photos
+                      </>
+                    )}
+                  </button>
+                  <select
+                    value={selectedElement.blendMode || 'normal'}
+                    onChange={(e) =>
+                      onUpdateElement(selectedElement.id, {
+                        blendMode: e.target.value as ElementBlendMode,
+                      })
+                    }
+                    className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-zinc-200"
+                    title="Photoshop Blend Mode"
+                  >
+                    <option value="normal">Blend: Normal</option>
+                    <option value="multiply">Multiply</option>
+                    <option value="screen">Screen</option>
+                    <option value="overlay">Overlay</option>
+                    <option value="soft-light">Soft Light</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Opacity</span>
+                    <span>{Math.round((selectedElement.opacity ?? 1) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1}
+                    step={0.05}
+                    value={selectedElement.opacity ?? 1}
+                    onChange={(e) =>
+                      onUpdateElement(selectedElement.id, { opacity: Number(e.target.value) })
+                    }
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Rotate</span>
+                    <span>{selectedElement.rotation || 0}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={359}
+                    step={1}
+                    value={selectedElement.rotation || 0}
+                    onChange={(e) =>
+                      onUpdateElement(selectedElement.id, { rotation: Number(e.target.value) })
+                    }
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Drop Shadow</span>
+                    <span>{selectedElement.shadowBlur || 0}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={60}
+                    step={2}
+                    value={selectedElement.shadowBlur || 0}
+                    onChange={(e) =>
+                      onUpdateElement(selectedElement.id, { shadowBlur: Number(e.target.value) })
+                    }
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+
+                {selectedElement.kind === 'shape' && (
+                  <div className="space-y-2 border-t border-zinc-800 pt-2">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <label className="flex items-center gap-1.5 text-zinc-300">
+                        Fill
+                        <input
+                          type="color"
+                          value={selectedElement.fillColor === 'transparent' ? '#000000' : selectedElement.fillColor || '#d97706'}
+                          onChange={(e) =>
+                            onUpdateElement(selectedElement.id, { fillColor: e.target.value })
+                          }
+                          className="h-6 w-8 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                        />
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-1 text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={!!selectedElement.fillGradientEnd}
+                          onChange={(e) =>
+                            onUpdateElement(selectedElement.id, {
+                              fillGradientEnd: e.target.checked ? '#be185d' : undefined,
+                            })
+                          }
+                          className="accent-sky-400"
+                        />
+                        Gradient
+                      </label>
+                      {selectedElement.fillGradientEnd && (
+                        <input
+                          type="color"
+                          value={selectedElement.fillGradientEnd}
+                          onChange={(e) =>
+                            onUpdateElement(selectedElement.id, { fillGradientEnd: e.target.value })
+                          }
+                          className="h-6 w-8 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="text-zinc-400">Border ({selectedElement.strokeWidth || 0}px)</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={30}
+                        value={selectedElement.strokeWidth || 0}
+                        onChange={(e) =>
+                          onUpdateElement(selectedElement.id, { strokeWidth: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-sky-400"
+                      />
+                      <input
+                        type="color"
+                        value={selectedElement.strokeColor || '#fbbf24'}
+                        onChange={(e) =>
+                          onUpdateElement(selectedElement.id, { strokeColor: e.target.value })
+                        }
+                        className="h-6 w-7 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedElement.kind === 'psd-layer' && onHideElementAcrossAll && (
+                  <button
+                    type="button"
+                    onClick={() => onHideElementAcrossAll(selectedElement)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 py-1.5 text-[10px] font-semibold text-red-200 hover:bg-red-500/25"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Remove This Card From All Similar PSDs
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-zinc-800 px-3 py-2.5 text-[10px] text-zinc-400">
+                Click any PSD ornament, shape, border, or promo card directly on the sheet (or in
+                the Layers list below) to move, resize, rotate, change opacity, or delete it.
+              </div>
+            )}
+
+            {/* Photoshop-Style Compact Layers List */}
+            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                  <Layers className="h-3.5 w-3.5 text-sky-400" />
+                  Sheet &amp; PSD Layers
+                </span>
+                {activeTemplate?.source === 'market-psd' &&
+                  !activeTemplate.elementsSynced &&
+                  onUnpackTemplateElements && (
+                    <button
+                      type="button"
+                      disabled={unpackingElements}
+                      onClick={onUnpackTemplateElements}
+                      className="rounded bg-sky-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950 hover:bg-sky-400 disabled:opacity-50"
+                    >
+                      {unpackingElements ? 'Unpacking...' : 'Unpack PSD Art'}
+                    </button>
+                  )}
+              </div>
+
+              <div className="max-h-60 space-y-1 overflow-y-auto pr-0.5">
+                {[...(activeSheet.elements || [])]
+                  .sort((a, b) => {
+                    if (a.placementLayer !== b.placementLayer) {
+                      return a.placementLayer === 'above-slots' ? -1 : 1;
+                    }
+                    return b.zOrder - a.zOrder;
+                  })
+                  .map((el) => {
+                    const isSel = selectedElementId === el.id;
+                    return (
+                      <div
+                        key={el.id}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10.5px] transition ${
+                          el.hidden
+                            ? 'border-zinc-800/70 bg-zinc-950/40 text-zinc-500 opacity-65'
+                            : isSel
+                              ? 'border-sky-400 bg-sky-500/15 text-sky-100'
+                              : 'border-zinc-800 bg-zinc-900/70 text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (el.hidden && onUpdateElement) {
+                              onUpdateElement(el.id, { hidden: false });
+                            }
+                            onSelectSlot?.(null);
+                            onSelectText?.(null);
+                            onSelectElement?.(el.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          <span className="rounded bg-zinc-800 px-1 py-0.5 text-[9px] text-zinc-400">
+                            {el.placementLayer === 'above-slots' ? 'Top' : 'Bg'}
+                          </span>
+                          <span className="truncate font-medium">{el.name}</span>
+                        </button>
+                        {onUpdateElement && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateElement(el.id, { hidden: !el.hidden })
+                            }
+                            title={el.hidden ? 'Show layer' : 'Hide layer'}
+                            className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                          >
+                            {el.hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                {effectiveSlots.map((slot) => (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectElement?.(null);
+                      onSelectText?.(null);
+                      onSelectSlot?.(slot.id);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 text-left text-[10.5px] transition ${
+                      selectedSlotId === slot.id
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-100'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:border-zinc-700'
+                    }`}
+                  >
+                    <span className="truncate font-medium">Frame: {slot.name}</span>
+                    <span className="text-[9px] text-amber-300">Photo</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

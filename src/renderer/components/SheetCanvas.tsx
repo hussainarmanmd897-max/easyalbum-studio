@@ -1,16 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   Bold,
+  Copy,
   Crop,
   Eraser,
   FlipHorizontal2,
   ImagePlus,
+  Layers,
   Maximize2,
   Move,
   Pipette,
   RotateCcw,
   RotateCw,
+  Sparkles,
   Trash2,
   Type,
   ZoomIn,
@@ -18,13 +23,21 @@ import {
 } from 'lucide-react';
 import { applySpotHealsToImageData } from '../../shared/spotHeal';
 import {
+  buildHeartPolygonPoints,
+  ResolvedSheetSlot,
+  resolveEffectiveSlots,
+  sheetUsesUnpackedElements,
+} from '../../shared/sheetLayout';
+import {
   AlbumProject,
   AlbumSheet,
   AlbumTemplate,
   CustomFontItem,
+  DesignElement,
   PhotoAdjustments,
   PhotoItem,
   SlotPlacement,
+  SlotTransformOverride,
   TextOverlay,
 } from '../../shared/types';
 import { mediaUrl } from '../media';
@@ -35,6 +48,8 @@ interface SheetCanvasProps {
   template: AlbumTemplate | undefined;
   selectedSlotId: string | null;
   selectedTextId?: string | null;
+  selectedElementId?: string | null;
+  designUnlocked?: boolean;
   customFonts?: CustomFontItem[];
   showGuides: boolean;
   replaceBoxMode?: boolean;
@@ -42,8 +57,15 @@ interface SheetCanvasProps {
   onCreateTextAtBox?: (patch: Partial<TextOverlay>) => void;
   onSelectSlot: (slotId: string | null) => void;
   onSelectText?: (textId: string | null) => void;
+  onSelectElement?: (elementId: string | null) => void;
   onPickPhotoForSlot: (slotId: string) => void;
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
+  onUpdateSlotOverride?: (slotId: string, patch: Partial<SlotTransformOverride>) => void;
+  onDeleteOrHideSlot?: (slotId: string) => void;
+  onUpdateElement?: (elementId: string, patch: Partial<DesignElement>) => void;
+  onDeleteElement?: (elementId: string) => void;
+  onDuplicateElement?: (elementId: string) => void;
+  onHideElementAcrossAll?: (el: DesignElement) => void;
   onUpdateTextOverlay?: (textId: string, patch: Partial<TextOverlay>) => void;
   onDeleteTextOverlay?: (textId: string) => void;
   onOpenTextTab?: () => void;
@@ -72,12 +94,83 @@ function buildCssFilter(adj: PhotoAdjustments): string {
   return parts.join(' ');
 }
 
+function renderShapeElementSvg(el: DesignElement, ew: number, eh: number, refScale: number) {
+  const st = el.shapeType || 'rounded-rect';
+  const fillPrimary = el.fillColor || '#d97706';
+  const gradId = `elgrad-${el.id.replace(/[^a-z0-9_-]/gi, '')}`;
+  const fill = el.fillGradientEnd ? `url(#${gradId})` : el.fillColor === 'transparent' ? 'none' : fillPrimary;
+  const sw = Math.max(0, (el.strokeWidth ?? (st === 'gold-frame' ? 8 : 0)) * refScale);
+  const stroke = sw > 0 ? el.strokeColor || '#fbbf24' : 'none';
+  const w = Math.max(4, ew);
+  const h = Math.max(4, eh);
+
+  return (
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      className="h-full w-full overflow-visible"
+      preserveAspectRatio="none"
+    >
+      {el.fillGradientEnd && (
+        <defs>
+          <linearGradient
+            id={gradId}
+            gradientTransform={`rotate(${el.gradientAngle ?? 135} 0.5 0.5)`}
+          >
+            <stop offset="0%" stopColor={fillPrimary} />
+            <stop offset="100%" stopColor={el.fillGradientEnd} />
+          </linearGradient>
+        </defs>
+      )}
+      {st === 'line' ? (
+        <rect
+          x={0}
+          y={h / 2 - Math.max(1, sw) / 2}
+          width={w}
+          height={Math.max(2, sw || 3)}
+          fill={fill === 'none' ? fillPrimary : fill}
+        />
+      ) : st === 'circle' ? (
+        <ellipse cx={w / 2} cy={h / 2} rx={w / 2} ry={h / 2} fill={fill} stroke={stroke} strokeWidth={sw} />
+      ) : st === 'diamond' ? (
+        <polygon
+          points={`${w / 2},0 ${w},${h / 2} ${w / 2},${h} 0,${h / 2}`}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      ) : st === 'heart' ? (
+        <polygon
+          points={buildHeartPolygonPoints(w, h)
+            .map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`)
+            .join(' ')}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      ) : (
+        <rect
+          x={sw / 2}
+          y={sw / 2}
+          width={Math.max(1, w - sw)}
+          height={Math.max(1, h - sw)}
+          rx={st === 'rounded-rect' || st === 'gold-frame' ? Math.min(w / 2, h / 2, (el.cornerRadius ?? 28) * refScale) : 0}
+          fill={st === 'gold-frame' ? 'none' : fill}
+          stroke={stroke}
+          strokeWidth={sw}
+        />
+      )}
+    </svg>
+  );
+}
+
 export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   project,
   sheet,
   template,
   selectedSlotId,
   selectedTextId,
+  selectedElementId,
+  designUnlocked = true,
   customFonts = [],
   showGuides,
   replaceBoxMode = false,
@@ -85,8 +178,15 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   onCreateTextAtBox,
   onSelectSlot,
   onSelectText,
+  onSelectElement,
   onPickPhotoForSlot,
   onUpdatePlacement,
+  onUpdateSlotOverride,
+  onDeleteOrHideSlot,
+  onUpdateElement,
+  onDeleteElement,
+  onDuplicateElement,
+  onHideElementAcrossAll,
   onUpdateTextOverlay,
   onDeleteTextOverlay,
   onOpenTextTab,
@@ -119,14 +219,41 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     [project.photos]
   );
 
-  // Preload lightweight 160x160 alpha hit-test grids for masked PSD slots so transparent corners
-  // of large brush/curved frames never swallow clicks intended for diamond/circle frames underneath.
+  const effectiveSlots = useMemo<ResolvedSheetSlot[]>(
+    () => resolveEffectiveSlots(sheet, template),
+    [sheet, template]
+  );
+  const unpackedActive = sheetUsesUnpackedElements(sheet, template);
+  const belowElements = useMemo(
+    () =>
+      (sheet.elements || [])
+        .filter((el) => !el.hidden && el.placementLayer === 'below-slots')
+        .sort((a, b) => a.zOrder - b.zOrder),
+    [sheet.elements]
+  );
+  const aboveElements = useMemo(
+    () =>
+      (sheet.elements || [])
+        .filter((el) => !el.hidden && el.placementLayer === 'above-slots')
+        .sort((a, b) => a.zOrder - b.zOrder),
+    [sheet.elements]
+  );
+
+  // Preload lightweight 160x160 alpha hit-test grids for masked PSD slots & unpacked PNG elements
+  // so transparent pixels never swallow clicks intended for photos or elements underneath.
   useEffect(() => {
     if (!template) return;
     let cancelled = false;
-    for (const s of template.slots) {
-      if (!s.maskFile) continue;
-      const mUrl = mediaUrl(`${tplDir}/${s.maskFile}`);
+    const urlsToCache: string[] = [];
+    for (const s of effectiveSlots) {
+      if (s.maskFile) urlsToCache.push(mediaUrl(`${tplDir}/${s.maskFile}`));
+    }
+    for (const el of sheet.elements || []) {
+      if (!el.hidden && el.kind === 'psd-layer' && el.imageFile && tplDir) {
+        urlsToCache.push(mediaUrl(`${tplDir}/${el.imageFile}`));
+      }
+    }
+    for (const mUrl of urlsToCache) {
       if (!mUrl || maskAlphaCacheRef.current.has(mUrl)) continue;
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -152,7 +279,25 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [template, tplDir]);
+  }, [template, effectiveSlots, sheet.elements, tplDir]);
+
+  const isAlphaGridOpaqueAt = (
+    mUrl: string | undefined,
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+    px: number,
+    py: number
+  ): boolean => {
+    if (px < bx || px > bx + bw || py < by || py > by + bh) return false;
+    if (!mUrl) return true;
+    const grid = maskAlphaCacheRef.current.get(mUrl);
+    if (!grid) return true;
+    const u = Math.max(0, Math.min(0.9999, (px - bx) / Math.max(0.0001, bw)));
+    const v = Math.max(0, Math.min(0.9999, (py - by) / Math.max(0.0001, bh)));
+    return grid.alpha[Math.floor(v * grid.h) * grid.w + Math.floor(u * grid.w)] >= 20;
+  };
 
   const resolveHitSlotId = (preferredSlotId: string, clientX: number, clientY: number): string => {
     if (!template || !paperRef.current) return preferredSlotId;
@@ -161,28 +306,49 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     const docX = ((clientX - rect.left) / rect.width) * template.widthPx;
     const docY = ((clientY - rect.top) / rect.height) * template.heightPx;
 
-    const isSlotOpaqueAt = (s: (typeof template.slots)[number]): boolean => {
-      if (docX < s.x || docX > s.x + s.width || docY < s.y || docY > s.y + s.height) return false;
-      if (!s.maskFile) return true;
-      const mUrl = mediaUrl(`${tplDir}/${s.maskFile}`);
-      const grid = maskAlphaCacheRef.current.get(mUrl);
-      if (!grid) return true;
-      const u = Math.max(0, Math.min(0.9999, (docX - s.x) / Math.max(1, s.width)));
-      const v = Math.max(0, Math.min(0.9999, (docY - s.y) / Math.max(1, s.height)));
-      const px = Math.floor(u * grid.w);
-      const py = Math.floor(v * grid.h);
-      return grid.alpha[py * grid.w + px] >= 20;
+    const isSlotOpaqueAt = (s: ResolvedSheetSlot): boolean => {
+      const mUrl = s.maskFile ? mediaUrl(`${tplDir}/${s.maskFile}`) : undefined;
+      return isAlphaGridOpaqueAt(mUrl, s.x, s.y, s.width, s.height, docX, docY);
     };
 
-    const pref = template.slots.find((s) => s.id === preferredSlotId);
+    const pref = effectiveSlots.find((s) => s.id === preferredSlotId);
     if (pref && isSlotOpaqueAt(pref)) return pref.id;
 
-    // Fallback: check top-to-bottom across all other slots containing this point
-    for (let i = template.slots.length - 1; i >= 0; i--) {
-      const s = template.slots[i];
+    for (let i = effectiveSlots.length - 1; i >= 0; i--) {
+      const s = effectiveSlots[i];
       if (isSlotOpaqueAt(s)) return s.id;
     }
     return preferredSlotId;
+  };
+
+  const findHitElementAt = (
+    list: DesignElement[],
+    clientX: number,
+    clientY: number,
+    skipFullBg = false
+  ): DesignElement | null => {
+    if (!paperRef.current) return null;
+    const rect = paperRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = (clientX - rect.left) / rect.width;
+    const ny = (clientY - rect.top) / rect.height;
+
+    for (let i = list.length - 1; i >= 0; i--) {
+      const el = list[i];
+      if (el.hidden) continue;
+      if (skipFullBg && el.width >= 0.94 && el.height >= 0.94) continue;
+      if (el.kind === 'shape') {
+        if (nx >= el.x && nx <= el.x + el.width && ny >= el.y && ny <= el.y + el.height) {
+          return el;
+        }
+        continue;
+      }
+      const url = el.imageFile && tplDir ? mediaUrl(`${tplDir}/${el.imageFile}`) : undefined;
+      if (isAlphaGridOpaqueAt(url, el.x, el.y, el.width, el.height, nx, ny)) {
+        return el;
+      }
+    }
+    return null;
   };
 
   // Render live healed preview data URLs for any placed photo that has pimple/spot heal points
@@ -243,6 +409,27 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     initBoxY: number;
     initBoxW: number;
     initBoxH: number;
+  } | null>(null);
+  const dragElemRef = useRef<{
+    elementId: string;
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'rotate';
+    startX: number;
+    startY: number;
+    initX: number;
+    initY: number;
+    initW: number;
+    initH: number;
+    initRot: number;
+  } | null>(null);
+  const dragSlotGeomRef = useRef<{
+    slotId: string;
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se';
+    startX: number;
+    startY: number;
+    initX: number;
+    initY: number;
+    initW: number;
+    initH: number;
   } | null>(null);
   const dragPanRef = useRef<{
     slotId: string;
@@ -365,16 +552,118 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     setIsPanningSlotId(null);
   };
 
+  const startElementDrag = (
+    e: React.PointerEvent,
+    el: DesignElement,
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'rotate'
+  ) => {
+    if (!designUnlocked) return;
+    e.stopPropagation();
+    onSelectSlot(null);
+    onSelectText?.(null);
+    onSelectElement?.(el.id);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragElemRef.current = {
+      elementId: el.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      initX: el.x,
+      initY: el.y,
+      initW: el.width,
+      initH: el.height,
+      initRot: el.rotation || 0,
+    };
+  };
+
+  const handleGlobalBoxDragMove = (e: React.PointerEvent) => {
+    const elDrag = dragElemRef.current;
+    if (elDrag && onUpdateElement) {
+      const dx = (e.clientX - elDrag.startX) / Math.max(1, canvasW);
+      const dy = (e.clientY - elDrag.startY) / Math.max(1, canvasH);
+      if (elDrag.mode === 'move') {
+        onUpdateElement(elDrag.elementId, {
+          x: Number((elDrag.initX + dx).toFixed(4)),
+          y: Number((elDrag.initY + dy).toFixed(4)),
+        });
+      } else if (elDrag.mode === 'rotate' && paperRef.current) {
+        const rect = paperRef.current.getBoundingClientRect();
+        const cx = rect.left + (elDrag.initX + elDrag.initW / 2) * rect.width;
+        const cy = rect.top + (elDrag.initY + elDrag.initH / 2) * rect.height;
+        const ang = Math.round((Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI + 90);
+        onUpdateElement(elDrag.elementId, { rotation: ((ang % 360) + 360) % 360 });
+      } else {
+        let nx = elDrag.initX;
+        let ny = elDrag.initY;
+        let nw = elDrag.initW;
+        let nh = elDrag.initH;
+        if (elDrag.mode.includes('e')) nw = Math.max(0.025, elDrag.initW + dx);
+        if (elDrag.mode.includes('s')) nh = Math.max(0.025, elDrag.initH + dy);
+        if (elDrag.mode.includes('w')) {
+          nw = Math.max(0.025, elDrag.initW - dx);
+          nx = elDrag.initX + (elDrag.initW - nw);
+        }
+        if (elDrag.mode.includes('n')) {
+          nh = Math.max(0.025, elDrag.initH - dy);
+          ny = elDrag.initY + (elDrag.initH - nh);
+        }
+        onUpdateElement(elDrag.elementId, {
+          x: Number(nx.toFixed(4)),
+          y: Number(ny.toFixed(4)),
+          width: Number(nw.toFixed(4)),
+          height: Number(nh.toFixed(4)),
+        });
+      }
+      return true;
+    }
+
+    const slotDrag = dragSlotGeomRef.current;
+    if (slotDrag && template && onUpdateSlotOverride) {
+      const dxDoc = ((e.clientX - slotDrag.startX) / Math.max(1, canvasW)) * template.widthPx;
+      const dyDoc = ((e.clientY - slotDrag.startY) / Math.max(1, canvasH)) * template.heightPx;
+      if (slotDrag.mode === 'move') {
+        onUpdateSlotOverride(slotDrag.slotId, {
+          x: Math.round(slotDrag.initX + dxDoc),
+          y: Math.round(slotDrag.initY + dyDoc),
+        });
+      } else {
+        let nx = slotDrag.initX;
+        let ny = slotDrag.initY;
+        let nw = slotDrag.initW;
+        let nh = slotDrag.initH;
+        const minPx = Math.round(template.widthPx * 0.03);
+        if (slotDrag.mode.includes('e')) nw = Math.max(minPx, slotDrag.initW + dxDoc);
+        if (slotDrag.mode.includes('s')) nh = Math.max(minPx, slotDrag.initH + dyDoc);
+        if (slotDrag.mode.includes('w')) {
+          nw = Math.max(minPx, slotDrag.initW - dxDoc);
+          nx = slotDrag.initX + (slotDrag.initW - nw);
+        }
+        if (slotDrag.mode.includes('n')) {
+          nh = Math.max(minPx, slotDrag.initH - dyDoc);
+          ny = slotDrag.initY + (slotDrag.initH - nh);
+        }
+        onUpdateSlotOverride(slotDrag.slotId, {
+          x: Math.round(nx),
+          y: Math.round(ny),
+          width: Math.round(nw),
+          height: Math.round(nh),
+        });
+      }
+      return true;
+    }
+    return false;
+  };
+
   const selectedSlotPlacement = selectedSlotId ? sheet.placements[selectedSlotId] : undefined;
   const selectedSlotHasPhoto = !!(
     selectedSlotPlacement?.photoId && photoMap.has(selectedSlotPlacement.photoId)
   );
-  const canSwap = template && template.slots.length > 1;
+  const canSwap = effectiveSlots.length > 1;
 
   const findNextSlotId = (slotId: string): string | null => {
-    if (!template || template.slots.length < 2) return null;
-    const idx = template.slots.findIndex((s) => s.id === slotId);
-    return template.slots[(idx + 1) % template.slots.length].id;
+    if (effectiveSlots.length < 2) return null;
+    const idx = effectiveSlots.findIndex((s) => s.id === slotId);
+    return effectiveSlots[(idx + 1) % effectiveSlots.length].id;
   };
 
   const sampleSheetColorsAt = async (
@@ -496,6 +785,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const selectedTextOverlay = selectedTextId
     ? sheet.textOverlays.find((t) => t.id === selectedTextId)
     : undefined;
+  const selectedElement = selectedElementId
+    ? (sheet.elements || []).find((el) => el.id === selectedElementId && !el.hidden)
+    : undefined;
 
   if (!template) {
     return (
@@ -516,12 +808,48 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
       {/* Sheet Paper Surface */}
       <div
         ref={paperRef}
+        onPointerMove={(e) => {
+          void handleGlobalBoxDragMove(e);
+        }}
+        onPointerUp={() => {
+          dragElemRef.current = null;
+          dragSlotGeomRef.current = null;
+        }}
+        onPointerDown={(e) => {
+          if (eyedropperTextId || !designUnlocked) return;
+          const aboveHit = findHitElementAt(aboveElements, e.clientX, e.clientY);
+          if (aboveHit) {
+            startElementDrag(e, aboveHit, 'move');
+            return;
+          }
+          const belowHit = findHitElementAt(belowElements, e.clientX, e.clientY, true);
+          if (belowHit) {
+            startElementDrag(e, belowHit, 'move');
+          }
+        }}
         onClick={(e) => {
           if (eyedropperTextId) {
             void handlePickSheetColorAtEvent(e);
             return;
           }
+          if (designUnlocked) {
+            const aboveHit = findHitElementAt(aboveElements, e.clientX, e.clientY);
+            if (aboveHit) {
+              onSelectSlot(null);
+              onSelectText?.(null);
+              onSelectElement?.(aboveHit.id);
+              return;
+            }
+            const belowHit = findHitElementAt(belowElements, e.clientX, e.clientY, true);
+            if (belowHit) {
+              onSelectSlot(null);
+              onSelectText?.(null);
+              onSelectElement?.(belowHit.id);
+              return;
+            }
+          }
           onSelectText?.(null);
+          onSelectElement?.(null);
         }}
         style={{
           width: `${canvasW}px`,
@@ -532,7 +860,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         className="relative overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80"
       >
         {/* 1. Template Background + Optional Custom Color Tint */}
-        {template.backgroundLayerPath && (
+        {!unpackedActive && template.backgroundLayerPath && (
           <img
             src={mediaUrl(template.backgroundLayerPath)}
             alt="Template Background"
@@ -540,7 +868,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
           />
         )}
-        {!isMarketPsd && sheet.customBgColor && (
+        {sheet.customBgColor && (
           <div
             style={{
               backgroundColor: sheet.customBgColor,
@@ -550,8 +878,54 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           />
         )}
 
-        {/* 2. Photo Slots */}
-        {template.slots.map((slot, index) => {
+        {/* 1b. Below-Slot Editable Design Elements (PSD Background Art + Canva Shapes) */}
+        {belowElements.map((el) => {
+          const isElSelected = designUnlocked && selectedElementId === el.id;
+          const ew = el.width * canvasW;
+          const eh = el.height * canvasH;
+          const refScale = canvasH / 3600;
+          return (
+            <div
+              key={el.id}
+              style={{
+                left: `${el.x * 100}%`,
+                top: `${el.y * 100}%`,
+                width: `${el.width * 100}%`,
+                height: `${el.height * 100}%`,
+                opacity: el.opacity ?? 1,
+                mixBlendMode: el.blendMode || 'normal',
+                filter:
+                  (el.shadowBlur || 0) > 0
+                    ? `drop-shadow(0 ${Math.round(4 * refScale)}px ${Math.max(1, (el.shadowBlur || 0) * refScale)}px rgba(0,0,0,0.45))`
+                    : undefined,
+                transform: `rotate(${el.rotation || 0}deg) scale(${el.flipH ? -1 : 1}, ${el.flipV ? -1 : 1})`,
+              }}
+              onPointerDown={(e) => {
+                if (!designUnlocked || (el.width >= 0.94 && el.height >= 0.94 && !isElSelected)) return;
+                startElementDrag(e, el, 'move');
+              }}
+              className={`absolute touch-none select-none ${
+                designUnlocked && (el.width < 0.94 || el.height < 0.94 || isElSelected)
+                  ? 'cursor-move'
+                  : 'pointer-events-none'
+              } ${isElSelected ? 'ring-2 ring-sky-400' : ''}`}
+            >
+              {el.kind === 'psd-layer' && el.imageFile && tplDir ? (
+                <img
+                  src={mediaUrl(`${tplDir}/${el.imageFile}`)}
+                  alt={el.name}
+                  draggable={false}
+                  className="pointer-events-none h-full w-full object-fill select-none"
+                />
+              ) : (
+                renderShapeElementSvg(el, ew, eh, refScale)
+              )}
+            </div>
+          );
+        })}
+
+        {/* 2. Photo Slots (with per-sheet Move, Resize, Rotate & Extra Frames) */}
+        {effectiveSlots.map((slot, index) => {
           const leftPct = (slot.x / template.widthPx) * 100;
           const topPct = (slot.y / template.heightPx) * 100;
           const widthPct = (slot.width / template.widthPx) * 100;
@@ -568,11 +942,18 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const maskUrl = slot.maskFile ? mediaUrl(`${tplDir}/${slot.maskFile}`) : undefined;
 
           const refScale = canvasH / 3600;
-          const borderPx = !isMarketPsd && placement?.borderWidth
-            ? Math.max(1, placement.borderWidth * refScale)
-            : 0;
-          const cornerPx = !isMarketPsd && placement?.cornerRadius ? placement.cornerRadius * refScale : 0;
-          const shadowPx = !isMarketPsd && placement?.shadowBlur ? placement.shadowBlur * refScale : 0;
+          const borderPx =
+            (designUnlocked || !isMarketPsd) && placement?.borderWidth
+              ? Math.max(1, placement.borderWidth * refScale)
+              : 0;
+          const cornerPx =
+            (designUnlocked || !isMarketPsd) && placement?.cornerRadius
+              ? placement.cornerRadius * refScale
+              : 0;
+          const shadowPx =
+            (designUnlocked || !isMarketPsd) && placement?.shadowBlur
+              ? placement.shadowBlur * refScale
+              : 0;
 
           // Calculate cover-fit image dimensions using true EXIF-oriented px so UI matches exportEngine 1:1
           let imgStyle: React.CSSProperties = {};
@@ -603,6 +984,13 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   src={mediaUrl(`${tplDir}/${slot.backdropFile}`)}
                   alt=""
                   draggable={false}
+                  style={
+                    slot.offsetX || slot.offsetY
+                      ? {
+                          transform: `translate(${(slot.offsetX / template.widthPx) * 100}%, ${(slot.offsetY / template.heightPx) * 100}%)`,
+                        }
+                      : undefined
+                  }
                   className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
                 />
               )}
@@ -612,6 +1000,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   top: `${topPct}%`,
                   width: `${widthPct}%`,
                   height: `${heightPct}%`,
+                  transform: slot.rotation ? `rotate(${slot.rotation}deg)` : undefined,
                   borderRadius: cornerPx > 0 ? `${cornerPx}px` : undefined,
                   border: borderPx > 0 ? `${borderPx}px solid ${placement?.borderColor || '#ffffff'}` : undefined,
                   boxShadow: shadowPx > 0 ? `0 ${Math.round(6 * refScale)}px ${shadowPx}px rgba(0,0,0,0.55)` : undefined,
@@ -625,10 +1014,21 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 }}
                 onClick={(e) => {
                   if (eyedropperTextId) return;
+                  if (designUnlocked) {
+                    const topArt = findHitElementAt(aboveElements, e.clientX, e.clientY);
+                    if (topArt) {
+                      e.stopPropagation();
+                      onSelectSlot(null);
+                      onSelectText?.(null);
+                      onSelectElement?.(topArt.id);
+                      return;
+                    }
+                  }
                   const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
                   const targetPl = sheet.placements[targetSlotId];
                   const targetHasPhoto = !!(targetPl?.photoId && photoMap.has(targetPl.photoId));
                   onSelectText?.(null);
+                  onSelectElement?.(null);
                   onSelectSlot(targetSlotId);
                   if (!targetHasPhoto) {
                     onPickPhotoForSlot(targetSlotId);
@@ -640,10 +1040,18 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   onPickPhotoForSlot(targetSlotId);
                 }}
                 onPointerDown={(e) => {
+                  if (designUnlocked) {
+                    const topArt = findHitElementAt(aboveElements, e.clientX, e.clientY);
+                    if (topArt) {
+                      startElementDrag(e, topArt, 'move');
+                      return;
+                    }
+                  }
                   const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
-                  const targetSlotObj = template.slots.find((s) => s.id === targetSlotId) || slot;
+                  const targetSlotObj = effectiveSlots.find((s) => s.id === targetSlotId) || slot;
                   const tw = (targetSlotObj.width / template.widthPx) * canvasW;
                   const th = (targetSlotObj.height / template.heightPx) * canvasH;
+                  onSelectElement?.(null);
                   handlePointerDown(e, targetSlotId, sheet.placements[targetSlotId], tw, th);
                 }}
                 onPointerMove={handlePointerMove}
@@ -766,6 +1174,73 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 </div>
               )}
               </div>
+              {/* Unlocked Frame Move Grip + Corner Resize Handles (never block inner photo pan!) */}
+              {designUnlocked && isSelected && onUpdateSlotOverride && (
+                <div
+                  style={{
+                    left: `${leftPct}%`,
+                    top: `${topPct}%`,
+                    width: `${widthPct}%`,
+                    height: `${heightPct}%`,
+                    transform: slot.rotation ? `rotate(${slot.rotation}deg)` : undefined,
+                  }}
+                  className="pointer-events-none absolute z-20 ring-2 ring-amber-400"
+                >
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                      dragSlotGeomRef.current = {
+                        slotId: slot.id,
+                        mode: 'move',
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        initX: slot.x,
+                        initY: slot.y,
+                        initW: slot.width,
+                        initH: slot.height,
+                      };
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    title="Drag to move entire photo frame"
+                    className="pointer-events-auto absolute -top-5 left-0 flex cursor-move items-center gap-1 rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-zinc-950 shadow"
+                  >
+                    <Move className="h-2.5 w-2.5" />
+                    Move Frame
+                  </button>
+                  {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                    <div
+                      key={corner}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                        dragSlotGeomRef.current = {
+                          slotId: slot.id,
+                          mode: corner,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          initX: slot.x,
+                          initY: slot.y,
+                          initW: slot.width,
+                          initH: slot.height,
+                        };
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      title="Drag corner to resize frame"
+                      className={`pointer-events-auto absolute h-3 w-3 rounded-sm border border-zinc-950 bg-amber-400 shadow ${
+                        corner === 'nw'
+                          ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                          : corner === 'ne'
+                            ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                            : corner === 'sw'
+                              ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                              : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
             </React.Fragment>
           );
         })}
@@ -774,7 +1249,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         {(() => {
           const activeCropId = isPanningSlotId || (cropGuideMode ? selectedSlotId : null);
           if (!activeCropId || !template) return null;
-          const slot = template.slots.find((s) => s.id === activeCropId);
+          const slot = effectiveSlots.find((s) => s.id === activeCropId);
           const placement = sheet.placements[activeCropId];
           const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
           if (!slot || !placement || !photo) return null;
@@ -819,14 +1294,106 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           );
         })()}
 
-        {/* 3. Template Overlay Decor & Borders */}
-        {template.overlayLayerPath && (
+        {/* 3. Unpacked Editable Above-Slot Components + Canva Shapes (or fallback flat overlay PNG) */}
+        {aboveElements.map((el) => {
+          const isElSelected = designUnlocked && selectedElementId === el.id;
+          const ew = el.width * canvasW;
+          const eh = el.height * canvasH;
+          const refScale = canvasH / 3600;
+          return (
+            <div
+              key={el.id}
+              style={{
+                left: `${el.x * 100}%`,
+                top: `${el.y * 100}%`,
+                width: `${el.width * 100}%`,
+                height: `${el.height * 100}%`,
+                opacity: el.opacity ?? 1,
+                mixBlendMode: el.blendMode || 'normal',
+                filter:
+                  (el.shadowBlur || 0) > 0
+                    ? `drop-shadow(0 ${Math.round(4 * refScale)}px ${Math.max(1, (el.shadowBlur || 0) * refScale)}px rgba(0,0,0,0.45))`
+                    : undefined,
+                transform: `rotate(${el.rotation || 0}deg) scale(${el.flipH ? -1 : 1}, ${el.flipV ? -1 : 1})`,
+              }}
+              onPointerDown={
+                el.kind === 'shape' && designUnlocked
+                  ? (e) => startElementDrag(e, el, 'move')
+                  : undefined
+              }
+              className={`absolute touch-none select-none ${
+                el.kind === 'shape' && designUnlocked
+                  ? 'cursor-move'
+                  : 'pointer-events-none'
+              }`}
+            >
+              {el.kind === 'psd-layer' && el.imageFile && tplDir ? (
+                <img
+                  src={mediaUrl(`${tplDir}/${el.imageFile}`)}
+                  alt={el.name}
+                  draggable={false}
+                  className="pointer-events-none h-full w-full object-fill select-none"
+                />
+              ) : (
+                renderShapeElementSvg(el, ew, eh, refScale)
+              )}
+            </div>
+          );
+        })}
+
+        {!unpackedActive && template.overlayLayerPath && (
           <img
             src={mediaUrl(template.overlayLayerPath)}
             alt="Template Overlay"
             draggable={false}
             className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
           />
+        )}
+
+        {/* Selected Element Transform Chrome (Corners + Rotate Knob) */}
+        {designUnlocked && selectedElement && (
+          <div
+            style={{
+              left: `${selectedElement.x * 100}%`,
+              top: `${selectedElement.y * 100}%`,
+              width: `${selectedElement.width * 100}%`,
+              height: `${selectedElement.height * 100}%`,
+              transform: `rotate(${selectedElement.rotation || 0}deg)`,
+            }}
+            onPointerDown={(e) => startElementDrag(e, selectedElement, 'move')}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute z-20 cursor-move ring-2 ring-sky-400"
+          >
+            <div className="pointer-events-none -top-5 left-0 absolute whitespace-nowrap rounded bg-sky-500 px-1.5 py-0.5 text-[9px] font-bold text-zinc-950 shadow">
+              {selectedElement.name}
+            </div>
+            <button
+              type="button"
+              onPointerDown={(e) => startElementDrag(e, selectedElement, 'rotate')}
+              onClick={(e) => e.stopPropagation()}
+              title="Drag to rotate"
+              className="absolute -top-6 right-0 flex h-4 w-4 cursor-grab items-center justify-center rounded-full border border-zinc-950 bg-sky-400 text-zinc-950 shadow"
+            >
+              <RotateCw className="h-2.5 w-2.5" />
+            </button>
+            {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+              <div
+                key={corner}
+                onPointerDown={(e) => startElementDrag(e, selectedElement, corner)}
+                onClick={(e) => e.stopPropagation()}
+                title="Drag corner to resize"
+                className={`absolute h-3 w-3 rounded-sm border border-zinc-950 bg-sky-400 shadow ${
+                  corner === 'nw'
+                    ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                    : corner === 'ne'
+                      ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                      : corner === 'sw'
+                        ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                        : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                }`}
+              />
+            ))}
+          </div>
         )}
 
         {/* 4. Text Overlays (pixel-exact PSD PNG when untouched, wrapped live text when edited; clickable & draggable!) */}
@@ -1161,7 +1728,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           <button
             type="button"
             onClick={() => {
-              const slot = template?.slots.find((s) => s.id === selectedSlotId);
+              const slot = effectiveSlots.find((s) => s.id === selectedSlotId);
               const photo = selectedSlotPlacement.photoId
                 ? photoMap.get(selectedSlotPlacement.photoId)
                 : undefined;
@@ -1236,10 +1803,149 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             type="button"
             onClick={() => onUpdatePlacement(selectedSlotId, { photoId: null })}
             className="rounded-full p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
-            title="Remove photo from frame (Delete)"
+            title="Clear photo from frame (Delete)"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+          {designUnlocked && onDeleteOrHideSlot && (
+            <button
+              type="button"
+              onClick={() => onDeleteOrHideSlot(selectedSlotId)}
+              className="rounded-full border border-zinc-700 px-2 py-0.5 text-[10px] text-red-300 hover:border-red-400 hover:bg-red-500/15"
+              title="Remove / hide this photo frame from this sheet"
+            >
+              Remove Frame
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Floating Quick Design Element Bar when a PSD Layer or Canva Shape is Selected */}
+      {designUnlocked && selectedElement && onUpdateElement && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-2.5 left-1/2 z-20 flex max-w-[96%] -translate-x-1/2 items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border border-sky-500/40 bg-zinc-900/95 px-3 py-1.5 text-[11px] shadow-2xl backdrop-blur-md"
+        >
+          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+            <Layers className="h-3 w-3 text-sky-400" />
+            {selectedElement.name}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateElement(selectedElement.id, {
+                placementLayer:
+                  selectedElement.placementLayer === 'above-slots' ? 'below-slots' : 'above-slots',
+              })
+            }
+            className="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:border-sky-400"
+            title="Move above or behind photo frames"
+          >
+            {selectedElement.placementLayer === 'above-slots' ? (
+              <>
+                <ArrowDown className="h-3 w-3 text-sky-400" /> Behind Photos
+              </>
+            ) : (
+              <>
+                <ArrowUp className="h-3 w-3 text-sky-400" /> Above Photos
+              </>
+            )}
+          </button>
+          <div className="flex items-center gap-1 px-1 text-[10px] text-zinc-400">
+            <span>Opacity</span>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={selectedElement.opacity ?? 1}
+              onChange={(e) =>
+                onUpdateElement(selectedElement.id, { opacity: Number(e.target.value) })
+              }
+              className="h-1 w-16 cursor-pointer accent-sky-400"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateElement(selectedElement.id, {
+                rotation: ((selectedElement.rotation || 0) + 45) % 360,
+              })
+            }
+            className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800"
+            title="Rotate 45°"
+          >
+            <RotateCw className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateElement(selectedElement.id, { flipH: !selectedElement.flipH })
+            }
+            className={`rounded-full p-1 ${
+              selectedElement.flipH
+                ? 'bg-sky-500/20 text-sky-300'
+                : 'text-zinc-300 hover:bg-zinc-800'
+            }`}
+            title="Flip Horizontal"
+          >
+            <FlipHorizontal2 className="h-3.5 w-3.5" />
+          </button>
+          {onDuplicateElement && (
+            <button
+              type="button"
+              onClick={() => onDuplicateElement(selectedElement.id)}
+              className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800"
+              title="Duplicate element"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {typeof selectedElement.origX === 'number' && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateElement(selectedElement.id, {
+                  x: selectedElement.origX,
+                  y: selectedElement.origY,
+                  width: selectedElement.origWidth,
+                  height: selectedElement.origHeight,
+                  rotation: 0,
+                  flipH: false,
+                  flipV: false,
+                  opacity: 1,
+                })
+              }
+              className="rounded-full px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-zinc-800"
+              title="Reset back to original PSD position & size"
+            >
+              Reset
+            </button>
+          )}
+          {selectedElement.kind === 'psd-layer' && onHideElementAcrossAll && (
+            <button
+              type="button"
+              onClick={() => onHideElementAcrossAll(selectedElement)}
+              className="flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-200 hover:bg-red-500/30"
+              title="Remove this promo/watermark card at the same spot across all PSD templates"
+            >
+              <Sparkles className="h-3 w-3" />
+              Remove From All PSDs
+            </button>
+          )}
+          {onDeleteElement && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteElement(selectedElement.id);
+                onSelectElement?.(null);
+              }}
+              className="rounded-full p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
+              title="Hide / Delete component"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
 

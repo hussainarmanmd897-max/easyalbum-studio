@@ -59,6 +59,7 @@ import {
   redetectAllMarketPsds,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
+  unpackTemplateDesignElements,
   updateTemplateMeta,
 } from './psdEngine';
 import { deleteProject, listProjects, saveProject } from './projectStore';
@@ -254,6 +255,13 @@ ipcMain.handle(
   }
 );
 
+ipcMain.handle(
+  'templates:unpackElements',
+  (_e, templateId: string) => {
+    return unpackTemplateDesignElements(templateId);
+  }
+);
+
 ipcMain.handle('templates:redetectAll', () => {
   return redetectAllMarketPsds();
 });
@@ -400,4 +408,3 @@ ipcMain.handle(
     return saveActivePhotoshopDocumentAsJpegAndPsd(params);
   }
 );
-9

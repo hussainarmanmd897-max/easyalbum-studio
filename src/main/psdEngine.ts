@@ -18,6 +18,8 @@ import {
   AlbumTemplate,
   BatchPsdImportProgress,
   CustomSlotRect,
+  DesignElement,
+  ElementBlendMode,
   OccasionCategory,
   ParsedPsdInspection,
   ParsedPsdLayerInfo,
@@ -454,6 +456,33 @@ function flattenLayerTree(
     }
   }
   return out;
+}
+
+function mapElementBlendMode(mode?: string): ElementBlendMode {
+  switch (mode) {
+    case 'multiply':
+      return 'multiply';
+    case 'screen':
+      return 'screen';
+    case 'overlay':
+      return 'overlay';
+    case 'soft light':
+      return 'soft-light';
+    default:
+      return 'normal';
+  }
+}
+
+function hasVisibleCanvasPixels(canvas: Canvas): boolean {
+  const data = canvas.data();
+  const len = data.length;
+  for (let i = 3; i < len; i += 16) {
+    if (data[i] >= 3) return true;
+  }
+  for (let i = 3; i < len; i += 4) {
+    if (data[i] >= 3) return true;
+  }
+  return false;
 }
 
 function mapPsdBlendMode(mode?: string): GlobalCompositeOperation {
@@ -1194,6 +1223,7 @@ async function extractPsdTextAndSplitExclusions(params: {
   bgExclude: Set<string>;
   overlayExclude: Set<string>;
   hiddenTreeIds: Set<string>;
+  slotDescendantIds: Set<string>;
   slotBackdrops: Map<string, Set<string>>;
   extractedTextLayers: TextOverlay[];
 }> {
@@ -1356,7 +1386,224 @@ async function extractPsdTextAndSplitExclusions(params: {
     }
   }
 
-  return { bgExclude, overlayExclude, hiddenTreeIds, slotBackdrops, extractedTextLayers };
+  return {
+    bgExclude,
+    overlayExclude,
+    hiddenTreeIds,
+    slotDescendantIds,
+    slotBackdrops,
+    extractedTextLayers,
+  };
+}
+
+function getAncestorOpacity(flat: FlatLayerNode[], nodePath: number[]): number {
+  let mult = 1;
+  for (const n of flat) {
+    if (n.isGroup && isDescendantPath(n.path, nodePath) && typeof n.layer.opacity === 'number') {
+      mult *= Math.max(0, Math.min(1, n.layer.opacity));
+    }
+  }
+  return mult;
+}
+
+function synthesizeLayerCanvas(layer: Layer, docW: number, docH: number, scale: number): Canvas | null {
+  let lc = getMaskedLayerCanvas(layer, scale);
+  if (!lc && layer.vectorFill?.type === 'color') {
+    const vfCss = rgbColorToCss(layer.vectorFill.color);
+    if (vfCss) {
+      const lb = getLayerBounds(layer);
+      const vw = Math.max(1, Math.round((lb.width > 0 ? lb.width : docW) * scale));
+      const vh = Math.max(1, Math.round((lb.height > 0 ? lb.height : docH) * scale));
+      const vCan = createCanvas(vw, vh);
+      const vCtx = vCan.getContext('2d');
+      vCtx.fillStyle = vfCss;
+      vCtx.fillRect(0, 0, vw, vh);
+      lc = vCan;
+    }
+  }
+  return lc;
+}
+
+async function extractTemplateDesignElements(params: {
+  psd: Psd;
+  flat: FlatLayerNode[];
+  selectedSet: Set<string>;
+  demoClippedIds: Set<string>;
+  slotDescendantIds: Set<string>;
+  hiddenTreeIds: Set<string>;
+  slotBackdrops: Map<string, Set<string>>;
+  overlayExclude: Set<string>;
+  tplDir: string;
+}): Promise<DesignElement[]> {
+  const {
+    psd,
+    flat,
+    selectedSet,
+    demoClippedIds,
+    slotDescendantIds,
+    hiddenTreeIds,
+    slotBackdrops,
+    overlayExclude,
+    tplDir,
+  } = params;
+
+  const backdropIds = new Set<string>();
+  for (const s of slotBackdrops.values()) {
+    for (const id of s) backdropIds.add(id);
+  }
+
+  const processedClipIds = new Set<string>();
+  const docW = Math.max(1, psd.width);
+  const docH = Math.max(1, psd.height);
+  const elements: DesignElement[] = [];
+  let belowZ = 1;
+  let aboveZ = 1;
+
+  for (const node of flat) {
+    if (
+      node.isGroup ||
+      node.hiddenInTree ||
+      node.layer.adjustment ||
+      node.layer.text?.text ||
+      selectedSet.has(node.id) ||
+      demoClippedIds.has(node.id) ||
+      slotDescendantIds.has(node.id) ||
+      hiddenTreeIds.has(node.id) ||
+      backdropIds.has(node.id) ||
+      processedClipIds.has(node.id) ||
+      node.layer.clipping
+    ) {
+      continue;
+    }
+
+    const followers = collectClippedFollowers(node).filter(
+      (f) =>
+        !f.hiddenInTree &&
+        !f.layer.adjustment &&
+        !selectedSet.has(f.id) &&
+        !demoClippedIds.has(f.id) &&
+        !hiddenTreeIds.has(f.id) &&
+        !backdropIds.has(f.id)
+    );
+    for (const f of followers) processedClipIds.add(f.id);
+
+    let bounds = getNodeBounds(node);
+    if ((bounds.width <= 0 || bounds.height <= 0) && node.layer.vectorFill?.type === 'color') {
+      bounds = { left: 0, top: 0, width: docW, height: docH };
+    }
+    if (bounds.width <= 4 || bounds.height <= 4) continue;
+
+    const elScale = Math.min(1400 / Math.max(1, bounds.width, bounds.height), 1);
+    let baseCan = synthesizeLayerCanvas(node.layer, docW, docH, elScale);
+    if (!baseCan) continue;
+
+    const baseLb = getLayerBounds(node.layer);
+    const bl = (baseLb.width > 0 ? baseLb.left : node.layer.left ?? bounds.left) - bounds.left;
+    const bt = (baseLb.width > 0 ? baseLb.top : node.layer.top ?? bounds.top) - bounds.top;
+    let bw =
+      baseCan === (node.layer.canvas as unknown as Canvas) ? baseCan.width * elScale : baseCan.width;
+    let bh =
+      baseCan === (node.layer.canvas as unknown as Canvas) ? baseCan.height * elScale : baseCan.height;
+
+    if (node.layer.effects?.solidFill?.length) {
+      const tinted = applySolidColorOverlayEffect(baseCan, node.layer, bw, bh);
+      if (tinted !== baseCan) {
+        baseCan = tinted;
+        bw = tinted.width;
+        bh = tinted.height;
+      }
+    }
+
+    const cw = Math.max(1, Math.round(bounds.width * elScale));
+    const ch = Math.max(1, Math.round(bounds.height * elScale));
+    const out = createCanvas(cw, ch);
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(baseCan, bl * elScale, bt * elScale, bw, bh);
+
+    if (followers.length > 0) {
+      const maskCopy = createCanvas(cw, ch);
+      maskCopy.getContext('2d').drawImage(out, 0, 0);
+      const clipBuf = createCanvas(cw, ch);
+      const cctx = clipBuf.getContext('2d');
+      for (const fl of followers) {
+        let fCan = synthesizeLayerCanvas(fl.layer, docW, docH, elScale);
+        if (!fCan) continue;
+        const fLb = getLayerBounds(fl.layer);
+        const flx = ((fLb.width > 0 ? fLb.left : fl.layer.left ?? bounds.left) - bounds.left) * elScale;
+        const fly = ((fLb.width > 0 ? fLb.top : fl.layer.top ?? bounds.top) - bounds.top) * elScale;
+        let fw =
+          fCan === (fl.layer.canvas as unknown as Canvas) ? fCan.width * elScale : fCan.width;
+        let fh =
+          fCan === (fl.layer.canvas as unknown as Canvas) ? fCan.height * elScale : fCan.height;
+        if (fl.layer.effects?.solidFill?.length) {
+          const ftinted = applySolidColorOverlayEffect(fCan, fl.layer, fw, fh);
+          if (ftinted !== fCan) {
+            fCan = ftinted;
+            fw = ftinted.width;
+            fh = ftinted.height;
+          }
+        }
+        cctx.clearRect(0, 0, cw, ch);
+        cctx.globalCompositeOperation = 'source-over';
+        cctx.globalAlpha = 1;
+        cctx.drawImage(maskCopy, 0, 0);
+        cctx.globalCompositeOperation = 'source-in';
+        cctx.globalAlpha =
+          (typeof fl.layer.opacity === 'number' ? Math.max(0, Math.min(1, fl.layer.opacity)) : 1) *
+          (typeof fl.layer.fillOpacity === 'number' ? Math.max(0, Math.min(1, fl.layer.fillOpacity)) : 1);
+        cctx.drawImage(fCan, flx, fly, fw, fh);
+        octx.save();
+        octx.globalCompositeOperation = mapPsdBlendMode(fl.layer.blendMode);
+        octx.drawImage(clipBuf, 0, 0);
+        octx.restore();
+      }
+    }
+
+    if (!hasVisibleCanvasPixels(out)) continue;
+
+    const elNum = elements.length + 1;
+    const fileName = `el-${elNum}.png`;
+    await canvasToSharp(out).png({ compressionLevel: 1 }).toFile(path.join(tplDir, fileName));
+
+    const placementLayer: 'below-slots' | 'above-slots' = !overlayExclude.has(node.id)
+      ? 'above-slots'
+      : 'below-slots';
+    const zOrder = placementLayer === 'above-slots' ? aboveZ++ * 10 : belowZ++ * 10;
+    const opAlpha =
+      getAncestorOpacity(flat, node.path) *
+      (typeof node.layer.opacity === 'number' ? Math.max(0, Math.min(1, node.layer.opacity)) : 1) *
+      (typeof node.layer.fillOpacity === 'number' ? Math.max(0, Math.min(1, node.layer.fillOpacity)) : 1);
+
+    const nx = Number((bounds.left / docW).toFixed(5));
+    const ny = Number((bounds.top / docH).toFixed(5));
+    const nw = Number((bounds.width / docW).toFixed(5));
+    const nh = Number((bounds.height / docH).toFixed(5));
+
+    elements.push({
+      id: `psdel-${node.id}`,
+      name: (node.layer.name || `Layer ${elNum}`).trim(),
+      kind: 'psd-layer',
+      psdLayerPath: node.path,
+      imageFile: fileName,
+      x: nx,
+      y: ny,
+      width: nw,
+      height: nh,
+      origX: nx,
+      origY: ny,
+      origWidth: nw,
+      origHeight: nh,
+      rotation: 0,
+      opacity: Number(Math.max(0.05, Math.min(1, opAlpha)).toFixed(3)),
+      blendMode: mapElementBlendMode(node.layer.blendMode),
+      placementLayer,
+      zOrder,
+    });
+  }
+
+  return elements;
 }
 
 function readPsdForTemplateExtraction(
@@ -1415,6 +1662,7 @@ async function extractAndWritePsdTemplateAssets(params: {
   previewPath: string;
   slots: TemplateSlot[];
   extractedTextLayers: TextOverlay[];
+  designElements: DesignElement[];
   docWidth: number;
   docHeight: number;
   dpi: number;
@@ -1439,7 +1687,7 @@ async function extractAndWritePsdTemplateAssets(params: {
     slotClippedMap.set(node.id, clippedPaths);
   }
 
-  const { bgExclude, overlayExclude, hiddenTreeIds, slotBackdrops, extractedTextLayers } =
+  const { bgExclude, overlayExclude, hiddenTreeIds, slotDescendantIds, slotBackdrops, extractedTextLayers } =
     await extractPsdTextAndSplitExclusions({
       psd,
       flat,
@@ -1449,6 +1697,20 @@ async function extractAndWritePsdTemplateAssets(params: {
       tplDir,
       compositeOnly,
     });
+
+  const designElements = compositeOnly
+    ? []
+    : await extractTemplateDesignElements({
+        psd,
+        flat,
+        selectedSet,
+        demoClippedIds,
+        slotDescendantIds,
+        hiddenTreeIds,
+        slotBackdrops,
+        overlayExclude,
+        tplDir,
+      });
 
   const hasAdjustmentLayer = flat.some((n) => !n.hiddenInTree && !!n.layer.adjustment);
 
@@ -1692,6 +1954,7 @@ async function extractAndWritePsdTemplateAssets(params: {
     previewPath,
     slots,
     extractedTextLayers,
+    designElements,
     docWidth,
     docHeight,
     dpi,
@@ -1746,6 +2009,8 @@ export async function importMarketPsdTemplate(
     overlayLayerPath: assets.overlayPath,
     textLayers: assets.extractedTextLayers.length > 0 ? assets.extractedTextLayers : undefined,
     textLayersSynced: 2,
+    designElements: assets.designElements.length > 0 ? assets.designElements : undefined,
+    elementsSynced: assets.designElements.length > 0 ? 1 : undefined,
     sourceFileSize: stat.size,
     sourceFileName: path.basename(params.sourcePsdPath),
     hiddenLayerIds: params.hiddenLayerIds?.length ? params.hiddenLayerIds : undefined,
@@ -2558,10 +2823,10 @@ export async function redetectTemplateSlotsInPlace(
             featherPct: s.featherPct ?? 14,
           }));
 
-  // Clean up previous mask/backdrop/text image extracts before regenerating
+  // Clean up previous mask/backdrop/text/element image extracts before regenerating
   if (!fs.existsSync(tplDir)) return null;
   for (const fname of fs.readdirSync(tplDir)) {
-    if (/^(mask-slot-|backdrop-slot-|txt-)\d+\.png$/i.test(fname)) {
+    if (/^(mask-slot-|backdrop-slot-|txt-|el-)\d+\.png$/i.test(fname)) {
       fs.rmSync(path.join(tplDir, fname), { force: true });
     }
   }
@@ -2603,12 +2868,102 @@ export async function redetectTemplateSlotsInPlace(
     overlayLayerPath: assets.overlayPath,
     textLayers: nextTextLayers,
     textLayersSynced: 2,
+    designElements: assets.designElements.length > 0 ? assets.designElements : undefined,
+    elementsSynced: assets.designElements.length > 0 ? 1 : undefined,
     hiddenLayerIds: effectiveHiddenIds.length > 0 ? effectiveHiddenIds : undefined,
     slots: assets.slots,
   };
 
   fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
   syncTemplatesToSavedProjects(new Map([[updated.id, updated]]));
+  return updated;
+}
+
+/**
+ * Unpacks individual editable PSD artwork/component layers on an existing Market PSD template
+ * without disturbing its slots, custom cover rects, or edited text.
+ */
+export async function unpackTemplateDesignElements(templateId: string): Promise<AlbumTemplate | null> {
+  initAgPsdCanvas();
+  const safeId = path.basename(templateId || '').trim();
+  if (!safeId || safeId !== templateId) return null;
+  const templatesRoot = path.resolve(getTemplatesDir());
+  const tplDir = path.resolve(templatesRoot, safeId);
+  if (!tplDir.startsWith(`${templatesRoot}${path.sep}`)) return null;
+
+  const jsonPath = path.join(tplDir, 'template.json');
+  if (!fs.existsSync(jsonPath)) return null;
+  const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+  if (parsed.source !== 'market-psd') return parsed;
+  if (parsed.elementsSynced && (parsed.designElements?.length || 0) > 0) return parsed;
+
+  const psdPath = fs.existsSync(path.join(tplDir, 'source.psd'))
+    ? path.join(tplDir, 'source.psd')
+    : parsed.psdFilePath;
+  if (!psdPath || !fs.existsSync(psdPath)) return parsed;
+
+  const stat = fs.statSync(psdPath);
+  const extractedRead = readPsdForTemplateExtraction(psdPath, stat.size);
+  if (extractedRead.compositeOnly) {
+    extractedRead.psd.children = undefined;
+    extractedRead.psd.canvas = undefined;
+    return parsed;
+  }
+
+  let psd: Psd | null = extractedRead.psd;
+  const flat = flattenLayerTree(psd.children);
+  const hiddenSet = new Set(parsed.hiddenLayerIds || []);
+  const selectedSet = new Set<string>(
+    parsed.slots
+      .filter((s) => Array.isArray(s.layerPath) && s.layerPath.length > 0)
+      .map((s) => layerIdFromPath(s.layerPath))
+  );
+  const demoClippedIds = new Set<string>();
+  for (const node of flat) {
+    if (!selectedSet.has(node.id)) continue;
+    for (const cf of collectClippedFollowers(node)) {
+      demoClippedIds.add(cf.id);
+    }
+  }
+
+  const split = await extractPsdTextAndSplitExclusions({
+    psd,
+    flat,
+    selectedSet,
+    demoClippedIds,
+    hiddenIds: hiddenSet,
+    tplDir,
+    compositeOnly: true,
+  });
+
+  for (const fname of fs.readdirSync(tplDir)) {
+    if (/^el-\d+\.png$/i.test(fname)) {
+      fs.rmSync(path.join(tplDir, fname), { force: true });
+    }
+  }
+
+  const designElements = await extractTemplateDesignElements({
+    psd,
+    flat,
+    selectedSet,
+    demoClippedIds,
+    slotDescendantIds: split.slotDescendantIds,
+    hiddenTreeIds: split.hiddenTreeIds,
+    slotBackdrops: split.slotBackdrops,
+    overlayExclude: split.overlayExclude,
+    tplDir,
+  });
+
+  psd.children = undefined;
+  psd.canvas = undefined;
+  psd = null;
+
+  const updated: AlbumTemplate = {
+    ...parsed,
+    designElements: designElements.length > 0 ? designElements : undefined,
+    elementsSynced: designElements.length > 0 ? 1 : undefined,
+  };
+  fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
   return updated;
 }
 

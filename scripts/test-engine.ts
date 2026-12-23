@@ -28,6 +28,7 @@ import {
   inspectMarketPsd,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
+  unpackTemplateDesignElements,
   updateTemplateMeta,
 } from '../src/main/psdEngine';
 import { batchExportSheets } from '../src/main/exportEngine';
@@ -1119,6 +1120,160 @@ async function main() {
   await deleteTemplateById(wmTpl1.id);
   await deleteTemplateById(wmTpl2.id);
   console.log('   OK: Single & batch watermark removal + clean layered PSD export verified.');
+
+  // 15. Test Unlocked PSD Design Elements + Move/Resize Slots + Canva Shapes + Export Sync
+  console.log('15. Testing unlocked PSD design components, Canva shapes & slot overrides...');
+  const unlockW = 720;
+  const unlockH = 450;
+  const ulBg = createCanvas(unlockW, unlockH);
+  ulBg.getContext('2d').fillStyle = '#fef3c7';
+  ulBg.getContext('2d').fillRect(0, 0, unlockW, unlockH);
+  const ulSlot = createCanvas(200, 250);
+  ulSlot.getContext('2d').fillStyle = '#111827';
+  ulSlot.getContext('2d').fillRect(0, 0, 200, 250);
+  const ulSample = createCanvas(200, 250);
+  ulSample.getContext('2d').fillStyle = '#2563eb';
+  ulSample.getContext('2d').fillRect(0, 0, 200, 250);
+  const ulFlourish = createCanvas(120, 120);
+  ulFlourish.getContext('2d').fillStyle = '#16a34a';
+  ulFlourish.getContext('2d').fillRect(0, 0, 120, 120);
+
+  const ulComp = createCanvas(unlockW, unlockH);
+  ulComp.getContext('2d').fillStyle = '#fef3c7';
+  ulComp.getContext('2d').fillRect(0, 0, unlockW, unlockH);
+
+  const ulPsd: Psd = {
+    width: unlockW,
+    height: unlockH,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: ulComp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Paper BG', left: 0, top: 0, right: unlockW, bottom: unlockH, canvas: ulBg as unknown as HTMLCanvasElement },
+      { name: 'Slot Base', left: 60, top: 100, right: 260, bottom: 350, canvas: ulSlot as unknown as HTMLCanvasElement },
+      { name: 'Sample Clip', left: 60, top: 100, right: 260, bottom: 350, clipping: true, canvas: ulSample as unknown as HTMLCanvasElement },
+      { name: 'Green Flourish', left: 480, top: 80, right: 600, bottom: 200, canvas: ulFlourish as unknown as HTMLCanvasElement },
+    ],
+  };
+  const ulPsdPath = path.join(tmpDir, 'unlock_design.psd');
+  fs.writeFileSync(ulPsdPath, Buffer.from(writePsdBuffer(ulPsd)));
+  const ulInsp = await inspectMarketPsd(ulPsdPath);
+  const ulTpl = await importMarketPsdTemplate({
+    sourcePsdPath: ulPsdPath,
+    name: 'Unlock Design Test',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: ulInsp.detectedSlotLayerIds,
+  });
+  assert(
+    ulTpl.elementsSynced === 1 && (ulTpl.designElements?.length || 0) >= 2,
+    'Market PSD import must extract editable designElements'
+  );
+  const flourishEl = ulTpl.designElements!.find((e) => e.name === 'Green Flourish');
+  assert(flourishEl && flourishEl.imageFile, 'Expected unpacked Green Flourish element PNG');
+
+  // Verify idempotent unpackTemplateDesignElements on already-unpacked template
+  const unpackedAgain = await unpackTemplateDesignElements(ulTpl.id);
+  assert(unpackedAgain?.designElements?.length === ulTpl.designElements?.length);
+
+  // Move Green Flourish to bottom-left, move/resize Slot 1, and add a magenta Canva circle shape
+  const ulSheets = autoGenerateSheets({
+    photos: [photos[0]],
+    templates: [ulTpl],
+    occasion: 'Wedding',
+    startingSheetNumber: 1,
+  });
+  const ulSheet = ulSheets[0];
+  ulSheet.elements = [
+    ...(ulSheet.elements || []).map((e) =>
+      e.id === flourishEl!.id
+        ? { ...e, x: 0.05, y: 0.72, width: 0.18, height: 0.24 }
+        : e
+    ),
+    {
+      id: 'shape-canva-1',
+      name: 'Magenta Badge',
+      kind: 'shape',
+      shapeType: 'circle',
+      fillColor: '#db2777',
+      x: 0.7,
+      y: 0.6,
+      width: 0.15,
+      height: 0.25,
+      rotation: 0,
+      opacity: 1,
+      blendMode: 'normal',
+      placementLayer: 'above-slots',
+      zOrder: 99,
+    },
+  ];
+  ulSheet.slotOverrides = {
+    [ulTpl.slots[0].id]: { x: 260, y: 80, width: 220, height: 260 },
+  };
+
+  const ulProj: AlbumProject = {
+    id: 'ul-proj',
+    name: 'Unlock Export Test',
+    clientName: 'Couple',
+    occasion: 'Wedding',
+    sizePreset: ALBUM_SIZE_PRESETS[0],
+    photos: [photos[0]],
+    sheets: [ulSheet],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const ulOutDir = path.join(tmpDir, 'ul-export');
+  const ulResults = await batchExportSheets(
+    {
+      project: ulProj,
+      sheetIds: [ulSheet.id],
+      outputDir: ulOutDir,
+      exportJpeg: true,
+      exportPsd: true,
+      jpegQuality: 92,
+      exportDpi: 150,
+    },
+    new Map<string, AlbumTemplate>([[ulTpl.id, ulTpl]])
+  );
+  const ulJpg = ulResults[0]?.jpegPath;
+  const ulExportedPsd = ulResults[0]?.psdPath;
+  assert(ulJpg && fs.existsSync(ulJpg), 'Expected JPEG export with unlocked edits');
+  assert(ulExportedPsd && fs.existsSync(ulExportedPsd), 'Expected PSD export with unlocked edits');
+
+  // Verify magenta Canva circle & moved green flourish appear in exported JPEG at their new spots
+  const ulRaw = await sharp(ulJpg).raw().toBuffer({ resolveWithObject: true });
+  const gX = Math.floor(ulRaw.info.width * 0.12);
+  const gY = Math.floor(ulRaw.info.height * 0.82);
+  const gIdx = (gY * ulRaw.info.width + gX) * 3;
+  assert(
+    ulRaw.data[gIdx + 1] > 120 && ulRaw.data[gIdx] < 80,
+    `Moved Green Flourish must appear at bottom-left, got rgb(${ulRaw.data[gIdx]},${ulRaw.data[gIdx + 1]},${ulRaw.data[gIdx + 2]})`
+  );
+  const mX = Math.floor(ulRaw.info.width * 0.77);
+  const mY = Math.floor(ulRaw.info.height * 0.72);
+  const mIdx = (mY * ulRaw.info.width + mX) * 3;
+  assert(
+    ulRaw.data[mIdx] > 160 && ulRaw.data[mIdx + 2] > 80 && ulRaw.data[mIdx + 1] < 80,
+    `Canva Magenta Circle must appear at (77%, 72%), got rgb(${ulRaw.data[mIdx]},${ulRaw.data[mIdx + 1]},${ulRaw.data[mIdx + 2]})`
+  );
+
+  // Verify layered PSD export carries Custom Design Elements & moved Green Flourish coordinates
+  const parsedUlPsd = readPsd(fs.readFileSync(ulExportedPsd), {
+    skipCompositeImageData: true,
+    skipLayerImageData: true,
+  });
+  assert(
+    (parsedUlPsd.children || []).some((c) => c.name === 'Custom Design Elements'),
+    'Exported layered PSD must include Custom Design Elements layer'
+  );
+  const exportedGreen = (parsedUlPsd.children || []).find((c) => c.name === 'Green Flourish');
+  assert(
+    exportedGreen && (exportedGreen.left ?? 9999) < Math.round(parsedUlPsd.width * 0.15),
+    'Moved Green Flourish must also move in exported layered PSD'
+  );
+  await deleteTemplateById(ulTpl.id);
+  console.log('   OK: Unlocked PSD artwork, Canva shapes, slot overrides & exports verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

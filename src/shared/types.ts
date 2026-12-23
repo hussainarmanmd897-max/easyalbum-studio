@@ -72,6 +72,65 @@ export interface CustomSlotRect {
   featherPct?: number;
 }
 
+export type ElementBlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light';
+
+export type DesignShapeType =
+  | 'rect'
+  | 'rounded-rect'
+  | 'circle'
+  | 'diamond'
+  | 'heart'
+  | 'line'
+  | 'gold-frame';
+
+export interface DesignElement {
+  id: string;
+  name: string;
+  kind: 'psd-layer' | 'shape';
+  /** Original PSD layer path when unpacked from a PSD template */
+  psdLayerPath?: number[];
+  /** Cropped PNG filename relative to template directory (for 'psd-layer') */
+  imageFile?: string;
+  /** Canva-style vector shape settings (when kind === 'shape') */
+  shapeType?: DesignShapeType;
+  fillColor?: string;
+  fillGradientEnd?: string;
+  gradientAngle?: number;
+  strokeColor?: string;
+  strokeWidth?: number;
+  cornerRadius?: number;
+  /** Normalized 0..1 coordinates on sheet */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  blendMode?: ElementBlendMode;
+  placementLayer: 'below-slots' | 'above-slots';
+  zOrder: number;
+  shadowBlur?: number;
+  hidden?: boolean;
+  /** Original extracted geometry for 1-click Reset */
+  origX?: number;
+  origY?: number;
+  origWidth?: number;
+  origHeight?: number;
+}
+
+export interface SlotTransformOverride {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  rotation?: number;
+  hidden?: boolean;
+  zOrder?: number;
+  name?: string;
+}
+
 export interface AlbumTemplate {
   id: string;
   name: string;
@@ -95,6 +154,10 @@ export interface AlbumTemplate {
   textLayers?: TextOverlay[];
   /** Sync version so existing Market PSDs auto-extract text layers cleanly */
   textLayersSynced?: number;
+  /** Individual editable PSD design components (artwork, shapes, borders, flourishes, cards) */
+  designElements?: DesignElement[];
+  /** Sync version so existing Market PSDs can unpack editable elements cleanly */
+  elementsSynced?: number;
   /** Original source PSD size & filename (for duplicate-free batch folder scanning even after rename) */
   sourceFileSize?: number;
   sourceFileName?: string;
@@ -268,6 +331,14 @@ export interface AlbumSheet {
   placements: Record<string, SlotPlacement>;
   textOverlays: TextOverlay[];
   psdTextSynced?: boolean;
+  /** Per-sheet layout overrides for template photo slots (move, resize, rotate, hide, zOrder) */
+  slotOverrides?: Record<string, SlotTransformOverride>;
+  /** Extra Canva-style photo slots added directly on this sheet */
+  extraSlots?: TemplateSlot[];
+  /** Editable PSD artwork layers & custom Canva shapes/decorations on this sheet */
+  elements?: DesignElement[];
+  /** True once template's unpacked PSD artwork elements were cloned onto this sheet */
+  elementsSynced?: boolean;
   /** Optional custom sheet background tint/color override */
   customBgColor?: string;
   customBgOpacity?: number;

@@ -21,6 +21,7 @@ import {
   ImagePlus,
   Layers,
   LayoutTemplate,
+  Lock,
   LogOut,
   Pencil,
   Plus,
@@ -28,12 +29,14 @@ import {
   RefreshCw,
   Save,
   Settings,
+  Shapes,
   Shield,
   Sliders,
   Sparkles,
   Trash2,
   Type,
   Undo2,
+  Unlock,
   Wand2,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
@@ -44,6 +47,7 @@ import {
   createEmptyPlacements,
   fillTemplateWithPhotos,
 } from '../shared/autoFill';
+import { cloneTemplateDesignElements } from '../shared/sheetLayout';
 import { DEFAULT_ADJUSTMENTS, getOrientation } from '../shared/presets';
 import {
   AlbumProject,
@@ -54,11 +58,15 @@ import {
   ColorPreset,
   CustomFontItem,
   CustomSlotRect,
+  DesignElement,
+  DesignShapeType,
   OCCASION_CATEGORIES,
   OccasionCategory,
   PhotoAdjustments,
   PhotoItem,
   SlotPlacement,
+  SlotTransformOverride,
+  TemplateSlot,
   TextOverlay,
 } from '../shared/types';
 import { AccessControlModal } from './components/AccessControlModal';
@@ -87,7 +95,11 @@ export default function App() {
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'sheet'>('photo');
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [designUnlocked, setDesignUnlocked] = useState<boolean>(true);
+  const [unpackingElements, setUnpackingElements] = useState<boolean>(false);
+  const unpackedAttemptedRef = useRef<Set<string>>(new Set());
+  const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'design' | 'sheet'>('photo');
   const [replaceBoxMode, setReplaceBoxMode] = useState(false);
   const [customFonts, setCustomFonts] = useState<CustomFontItem[]>([]);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
@@ -379,7 +391,7 @@ export default function App() {
     [activeSheet, templatesById]
   );
 
-  // Auto-load newly extracted PSD text layers once onto older unsynced sheets
+  // Auto-load newly extracted PSD text layers & unpacked PSD artwork elements onto active sheets
   useEffect(() => {
     const proj = activeProjectRef.current;
     if (!proj || !activeSheet || !activeTemplate) return;
@@ -394,8 +406,44 @@ export default function App() {
         s.id === activeSheet.id ? { ...s, textOverlays: cloned, psdTextSynced: true } : s
       );
       void persistProject({ ...proj, sheets: nextSheets }, false);
+      return;
     }
-  }, [activeSheet, activeTemplate, persistProject]);
+
+    if (
+      designUnlocked &&
+      activeTemplate.source === 'market-psd' &&
+      !activeTemplate.elementsSynced &&
+      !unpackedAttemptedRef.current.has(activeTemplate.id)
+    ) {
+      unpackedAttemptedRef.current.add(activeTemplate.id);
+      setUnpackingElements(true);
+      albumApi
+        .unpackTemplateElements(activeTemplate.id)
+        .then((updatedTpl) => {
+          if (!updatedTpl) return;
+          setTemplates((prev) => prev.map((x) => (x.id === updatedTpl.id ? updatedTpl : x)));
+        })
+        .catch(() => {
+          // Safe fallback: flat background/overlay still render cleanly
+        })
+        .finally(() => setUnpackingElements(false));
+      return;
+    }
+
+    if (
+      activeTemplate.elementsSynced &&
+      activeTemplate.designElements &&
+      activeTemplate.designElements.length > 0 &&
+      !activeSheet.elementsSynced
+    ) {
+      const customShapes = (activeSheet.elements || []).filter((e) => e.kind === 'shape');
+      const nextElements = [...cloneTemplateDesignElements(activeTemplate), ...customShapes];
+      const nextSheets = proj.sheets.map((s) =>
+        s.id === activeSheet.id ? { ...s, elements: nextElements, elementsSynced: true } : s
+      );
+      void persistProject({ ...proj, sheets: nextSheets }, false);
+    }
+  }, [activeSheet, activeTemplate, designUnlocked, persistProject]);
 
   // Usage counter per photo across all sheets + live Photoshop placements (supports multi-use)
   const photoUsageCount = useMemo(() => {
@@ -446,6 +494,8 @@ export default function App() {
         placements,
         textOverlays: cloneTemplateTextOverlays(tpl),
         psdTextSynced: true,
+        elements: cloneTemplateDesignElements(tpl),
+        elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
       };
       await persistProject({ ...activeProject, sheets: [newSheet] });
       setActiveSheetId(newSheet.id);
@@ -473,9 +523,14 @@ export default function App() {
       ...s,
       templateId: tpl.id,
       placements: nextPlacements,
+      slotOverrides: undefined,
+      extraSlots: undefined,
       textOverlays: cloneTemplateTextOverlays(tpl),
       psdTextSynced: true,
+      elements: cloneTemplateDesignElements(tpl),
+      elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
     }));
+    setSelectedElementId(null);
     setSelectedSlotId(tpl.slots[0]?.id || null);
     notify(`Applied template "${tpl.name}"`);
   };
@@ -497,6 +552,8 @@ export default function App() {
       placements,
       textOverlays: cloneTemplateTextOverlays(tpl),
       psdTextSynced: true,
+      elements: cloneTemplateDesignElements(tpl),
+      elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
     };
     await persistProject({
       ...activeProject,
@@ -727,6 +784,214 @@ export default function App() {
       textOverlays: s.textOverlays.filter((t) => t.id !== textId),
     }));
     if (selectedTextId === textId) setSelectedTextId(null);
+  };
+
+  const handleUpdateSlotOverride = async (
+    slotId: string,
+    patch: Partial<SlotTransformOverride>
+  ) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => {
+      const nextMap = { ...(s.slotOverrides || {}) };
+      const cur = nextMap[slotId] || {};
+      const merged: SlotTransformOverride = { ...cur, ...patch };
+      if (
+        patch.x === undefined &&
+        patch.y === undefined &&
+        patch.width === undefined &&
+        patch.height === undefined &&
+        'x' in patch
+      ) {
+        delete merged.x;
+        delete merged.y;
+        delete merged.width;
+        delete merged.height;
+      }
+      nextMap[slotId] = merged;
+      return { ...s, slotOverrides: nextMap };
+    });
+  };
+
+  const handleDeleteOrHideSlot = async (slotId: string) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => {
+      const isExtra = (s.extraSlots || []).some((es) => es.id === slotId);
+      if (isExtra) {
+        const nextPls = { ...s.placements };
+        delete nextPls[slotId];
+        return {
+          ...s,
+          extraSlots: (s.extraSlots || []).filter((es) => es.id !== slotId),
+          placements: nextPls,
+        };
+      }
+      return {
+        ...s,
+        slotOverrides: {
+          ...(s.slotOverrides || {}),
+          [slotId]: { ...(s.slotOverrides?.[slotId] || {}), hidden: true },
+        },
+      };
+    });
+    if (selectedSlotId === slotId) setSelectedSlotId(null);
+    notify('Removed photo frame from this sheet (Ctrl+Z to undo).');
+  };
+
+  const handleAddExtraSlot = async (shapePreset: 'rect' | 'rounded' | 'circle') => {
+    if (!activeSheet || !activeTemplate) return;
+    const w = activeTemplate.widthPx;
+    const h = activeTemplate.heightPx;
+    const fw = Math.round(shapePreset === 'circle' ? Math.min(w, h) * 0.42 : w * 0.28);
+    const fh = Math.round(shapePreset === 'circle' ? fw : h * 0.48);
+    const newId = `extra-slot-${uuidv4().slice(0, 6)}`;
+    const newSlot: TemplateSlot = {
+      id: newId,
+      name:
+        shapePreset === 'circle'
+          ? 'Circle Photo'
+          : shapePreset === 'rounded'
+            ? 'Rounded Photo'
+            : 'Added Photo',
+      layerPath: [],
+      x: Math.round((w - fw) / 2),
+      y: Math.round((h - fh) / 2),
+      width: fw,
+      height: fh,
+      aspectRatio: fw / Math.max(1, fh),
+      orientation: getOrientation(fw, fh),
+      fitMode: 'cover',
+    };
+    const nextPlacement: SlotPlacement = {
+      slotId: newId,
+      photoId: null,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      rotation: 0,
+      flipH: false,
+      borderWidth: 6,
+      borderColor: '#ffffff',
+      cornerRadius: shapePreset === 'circle' ? 900 : shapePreset === 'rounded' ? 48 : 0,
+      adjustments: { ...DEFAULT_ADJUSTMENTS },
+    };
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      extraSlots: [...(s.extraSlots || []), newSlot],
+      placements: { ...s.placements, [newId]: nextPlacement },
+    }));
+    setSelectedElementId(null);
+    setSelectedTextId(null);
+    setSelectedSlotId(newId);
+    notify('Added new photo frame — drag Move Frame or corners to place!');
+  };
+
+  const handleAddShapeElement = async (shapeType: DesignShapeType) => {
+    if (!activeSheet) return;
+    const isLine = shapeType === 'line';
+    const isGoldFrame = shapeType === 'gold-frame';
+    const isSquare = shapeType === 'circle' || shapeType === 'diamond' || shapeType === 'heart';
+    const maxZ = (activeSheet.elements || []).reduce((m, e) => Math.max(m, e.zOrder), 0);
+    const el: DesignElement = {
+      id: `shape-${uuidv4().slice(0, 6)}`,
+      name:
+        shapeType === 'gold-frame'
+          ? 'Gold Frame'
+          : shapeType === 'line'
+            ? 'Divider Line'
+            : shapeType.charAt(0).toUpperCase() + shapeType.slice(1).replace('-', ' '),
+      kind: 'shape',
+      shapeType,
+      fillColor: isGoldFrame ? 'transparent' : shapeType === 'heart' ? '#e11d48' : '#d97706',
+      strokeColor: isGoldFrame ? '#fbbf24' : '#ffffff',
+      strokeWidth: isGoldFrame ? 10 : isLine ? 6 : 0,
+      cornerRadius: shapeType === 'rounded-rect' || isGoldFrame ? 32 : 0,
+      x: isLine ? 0.3 : 0.38,
+      y: isLine ? 0.49 : 0.32,
+      width: isLine ? 0.4 : isSquare ? 0.16 : 0.24,
+      height: isLine ? 0.025 : isSquare ? 0.3 : 0.36,
+      rotation: 0,
+      opacity: 1,
+      blendMode: 'normal',
+      placementLayer: 'above-slots',
+      zOrder: maxZ + 10,
+    };
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      elements: [...(s.elements || []), el],
+    }));
+    setSelectedSlotId(null);
+    setSelectedTextId(null);
+    setSelectedElementId(el.id);
+    setInspectorTab('design');
+  };
+
+  const handleUpdateElement = async (elId: string, patch: Partial<DesignElement>) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      elements: (s.elements || []).map((el) => (el.id === elId ? { ...el, ...patch } : el)),
+    }));
+  };
+
+  const handleDuplicateElement = async (elId: string) => {
+    if (!activeSheet) return;
+    const src = (activeSheet.elements || []).find((e) => e.id === elId);
+    if (!src) return;
+    const maxZ = (activeSheet.elements || []).reduce((m, e) => Math.max(m, e.zOrder), 0);
+    const copy: DesignElement = {
+      ...src,
+      id: `${src.kind === 'shape' ? 'shape' : 'elcopy'}-${uuidv4().slice(0, 6)}`,
+      name: `${src.name} Copy`,
+      kind: 'psd-layer' === src.kind ? 'psd-layer' : 'shape',
+      psdLayerPath: undefined,
+      x: Math.min(0.85, src.x + 0.03),
+      y: Math.min(0.85, src.y + 0.03),
+      origX: undefined,
+      origY: undefined,
+      origWidth: undefined,
+      origHeight: undefined,
+      zOrder: maxZ + 10,
+      hidden: false,
+    };
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      elements: [...(s.elements || []), copy],
+    }));
+    setSelectedElementId(copy.id);
+  };
+
+  const handleDeleteElement = async (elId: string) => {
+    if (!activeSheet) return;
+    await updateSheet(activeSheet.id, (s) => ({
+      ...s,
+      elements: (s.elements || [])
+        .map((el) => (el.id === elId && el.kind === 'psd-layer' ? { ...el, hidden: true } : el))
+        .filter((el) => !(el.id === elId && el.kind !== 'psd-layer')),
+    }));
+    if (selectedElementId === elId) setSelectedElementId(null);
+    notify('Hidden / removed component from sheet (Ctrl+Z to undo).');
+  };
+
+  const handleHideElementAcrossAll = async (el: DesignElement) => {
+    if (!activeTemplate || el.kind !== 'psd-layer') return;
+    const layerId = el.id.replace(/^psdel-/, '');
+    await handleHideWatermarkAcrossAll(activeTemplate, layerId);
+    setSelectedElementId(null);
+  };
+
+  const handleUnpackTemplateElements = async () => {
+    if (!activeTemplate || activeTemplate.source !== 'market-psd') return;
+    setUnpackingElements(true);
+    try {
+      const updated = await albumApi.unpackTemplateElements(activeTemplate.id);
+      if (updated) {
+        bumpMediaCache();
+        await syncProjectWithTemplates([updated]);
+        notify(`Unlocked ${updated.designElements?.length || 0} editable PSD layers!`);
+      }
+    } finally {
+      setUnpackingElements(false);
+    }
   };
 
   const handleDeleteTemplate = async (tpl: AlbumTemplate) => {
@@ -1046,7 +1311,21 @@ export default function App() {
               merged[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
             }
           }
-          return { ...s, placements: merged };
+          for (const es of s.extraSlots || []) {
+            if (s.placements[es.id]) {
+              merged[es.id] = { ...s.placements[es.id], slotId: es.id };
+            }
+          }
+          const customShapes = (s.elements || []).filter((e) => e.kind === 'shape');
+          const nextElements = updated.elementsSynced
+            ? [...cloneTemplateDesignElements(updated), ...customShapes]
+            : s.elements;
+          return {
+            ...s,
+            placements: merged,
+            elements: nextElements,
+            elementsSynced: Boolean(updated.elementsSynced && updated.designElements?.length),
+          };
         });
         await persistProject({ ...proj, sheets: nextSheets });
       }
@@ -1260,6 +1539,9 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementId && activeSheet && designUnlocked) {
+        e.preventDefault();
+        void handleDeleteElement(selectedElementId);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSlotId && activeSheet) {
         e.preventDefault();
         handleUpdatePlacement(selectedSlotId, { photoId: null });
@@ -2097,6 +2379,49 @@ export default function App() {
                   )}
                   <button
                     type="button"
+                    onClick={() => {
+                      setDesignUnlocked((v) => !v);
+                      if (designUnlocked) setSelectedElementId(null);
+                    }}
+                    className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      designUnlocked
+                        ? 'border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                        : 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:border-sky-400'
+                    }`}
+                    title={
+                      designUnlocked
+                        ? 'PSD artwork, frames, shapes & colors are unlocked for editing'
+                        : 'Unlock PSD artwork, frame positions, shapes & borders'
+                    }
+                  >
+                    {designUnlocked ? (
+                      <>
+                        <Unlock className="h-3.5 w-3.5 text-sky-400" />
+                        Design Unlocked
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-3.5 w-3.5 text-zinc-400" />
+                        Photos Only
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSlotId(null);
+                      setSelectedTextId(null);
+                      setInspectorTab('design');
+                      setMobilePane('edit');
+                    }}
+                    className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-sky-400 hover:text-sky-200"
+                    title="Add Canva shapes, extra photo frames, and edit individual PSD layers"
+                  >
+                    <Shapes className="h-3.5 w-3.5 text-sky-400" />
+                    Elements
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setIsSaveTemplateOpen(true)}
                     className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-amber-400 hover:text-amber-300"
                     title="Save this sheet's borders, colors, and badges as a reusable template"
@@ -2135,6 +2460,8 @@ export default function App() {
                 template={activeTemplate}
                 selectedSlotId={selectedSlotId}
                 selectedTextId={selectedTextId}
+                selectedElementId={selectedElementId}
+                designUnlocked={designUnlocked}
                 customFonts={customFonts}
                 showGuides={showGuides}
                 replaceBoxMode={replaceBoxMode}
@@ -2144,17 +2471,35 @@ export default function App() {
                 }}
                 onSelectSlot={(id) => {
                   setSelectedSlotId(id);
-                  if (id) setSelectedTextId(null);
+                  if (id) {
+                    setSelectedTextId(null);
+                    setSelectedElementId(null);
+                  }
                 }}
                 onSelectText={(id) => {
                   setSelectedTextId(id);
                   if (id) {
                     setSelectedSlotId(null);
+                    setSelectedElementId(null);
                     setInspectorTab('sheet');
+                  }
+                }}
+                onSelectElement={(id) => {
+                  setSelectedElementId(id);
+                  if (id) {
+                    setSelectedSlotId(null);
+                    setSelectedTextId(null);
+                    setInspectorTab('design');
                   }
                 }}
                 onPickPhotoForSlot={handlePickPhotoForSlot}
                 onUpdatePlacement={handleUpdatePlacement}
+                onUpdateSlotOverride={(sid, patch) => void handleUpdateSlotOverride(sid, patch)}
+                onDeleteOrHideSlot={(sid) => void handleDeleteOrHideSlot(sid)}
+                onUpdateElement={(elId, patch) => void handleUpdateElement(elId, patch)}
+                onDeleteElement={(elId) => void handleDeleteElement(elId)}
+                onDuplicateElement={(elId) => void handleDuplicateElement(elId)}
+                onHideElementAcrossAll={(el) => void handleHideElementAcrossAll(el)}
                 onUpdateTextOverlay={handleUpdateTextOverlay}
                 onDeleteTextOverlay={handleDeleteTextOverlay}
                 onOpenTextTab={() => {
@@ -2180,8 +2525,10 @@ export default function App() {
         {/* RIGHT INSPECTOR: Photoshop-in-EasyAlbum Photo, Frame & Sheet Editor */}
         <PhotoEditorInspector
           activeSheet={activeSheet}
+          activeTemplate={activeTemplate}
           selectedSlotId={selectedSlotId}
           selectedTextId={selectedTextId}
+          selectedElementId={selectedElementId}
           selectedPlacement={selectedPlacement}
           selectedPhoto={selectedPhoto}
           copiedAdjustments={copiedAdjustments}
@@ -2190,12 +2537,39 @@ export default function App() {
             notify('Copied photo edits! Select another frame and click Paste.');
           }}
           onUpdatePlacement={handleUpdatePlacement}
+          onUpdateSlotOverride={(sid, patch) => void handleUpdateSlotOverride(sid, patch)}
+          onDeleteOrHideSlot={(sid) => void handleDeleteOrHideSlot(sid)}
+          onAddExtraSlot={(preset) => void handleAddExtraSlot(preset)}
+          onSelectSlot={(id) => {
+            setSelectedSlotId(id);
+            if (id) {
+              setSelectedElementId(null);
+              setSelectedTextId(null);
+            }
+          }}
+          onSelectElement={(id) => {
+            setSelectedElementId(id);
+            if (id) {
+              setSelectedSlotId(null);
+              setSelectedTextId(null);
+            }
+          }}
+          onAddShapeElement={(shape) => void handleAddShapeElement(shape)}
+          onUpdateElement={(elId, patch) => void handleUpdateElement(elId, patch)}
+          onDuplicateElement={(elId) => void handleDuplicateElement(elId)}
+          onDeleteElement={(elId) => void handleDeleteElement(elId)}
+          onHideElementAcrossAll={(el) => void handleHideElementAcrossAll(el)}
+          onUnpackTemplateElements={() => void handleUnpackTemplateElements()}
+          unpackingElements={unpackingElements}
           onApplyAdjustmentsToSheet={handleApplyAiCorrectionToSheet}
           onUpdateSheet={updateSheet}
           onAddTextOverlay={handleAddTextOverlay}
           onSelectText={(id) => {
             setSelectedTextId(id);
-            if (id) setSelectedSlotId(null);
+            if (id) {
+              setSelectedSlotId(null);
+              setSelectedElementId(null);
+            }
           }}
           onOpenSpotRetouch={() => {
             if (selectedSlotId && selectedPhoto) setIsRetouchOpen(true);
@@ -2210,7 +2584,8 @@ export default function App() {
           }}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
-          isDesignLocked={activeTemplate?.source === 'market-psd'}
+          isDesignLocked={!designUnlocked}
+          onToggleDesignLock={() => setDesignUnlocked((v) => !v)}
           className={`${
             mobilePane === 'edit' ? 'flex w-full' : 'hidden'
           } shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/70 text-xs lg:flex lg:w-76`}

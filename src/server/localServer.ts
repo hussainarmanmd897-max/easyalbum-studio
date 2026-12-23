@@ -53,6 +53,7 @@ import {
   redetectAllMarketPsds,
   redetectTemplateSlotsInPlace,
   saveSheetAsTemplate,
+  unpackTemplateDesignElements,
   updateTemplateMeta,
 } from '../main/psdEngine';
 import {
@@ -538,6 +539,12 @@ const server = http.createServer(async (req, res) => {
       }>(req);
       const resData = await hideLayerAcrossMatchingPsds(templateId, layerId);
       sendJson(res, 200, resData);
+      return;
+    }
+    if (pathname === '/api/templates/unpack-elements' && req.method === 'POST') {
+      const { templateId } = await readJsonBody<{ templateId: string }>(req);
+      const updated = await unpackTemplateDesignElements(templateId);
+      sendJson(res, 200, updated);
       return;
     }
     if (pathname === '/api/templates/redetect-all' && req.method === 'POST') {

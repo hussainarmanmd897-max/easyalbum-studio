@@ -5,9 +5,15 @@ import { readPsd, writePsdBuffer, Layer, Psd } from 'ag-psd';
 import sharp from 'sharp';
 import { applySpotHealsToImageData } from '../shared/spotHeal';
 import {
+  buildHeartPolygonPoints,
+  resolveEffectiveSlots,
+  sheetUsesUnpackedElements,
+} from '../shared/sheetLayout';
+import {
   AlbumProject,
   AlbumSheet,
   AlbumTemplate,
+  DesignElement,
   ExportProgressEvent,
   ExportRequest,
   ExportResultItem,
@@ -605,8 +611,10 @@ export async function exportSheetToJpeg(
   ctx.fillStyle = '#18181b';
   ctx.fillRect(0, 0, targetW, targetH);
 
-  // 1. Background layer
-  if (template.backgroundLayerPath && fs.existsSync(template.backgroundLayerPath)) {
+  // 1. Background layer (skip flat baked bg when sheet uses unpacked editable PSD components)
+  const tplDir = path.dirname(template.psdFilePath);
+  const unpackedActive = sheetUsesUnpackedElements(sheet, template);
+  if (!unpackedActive && template.backgroundLayerPath && fs.existsSync(template.backgroundLayerPath)) {
     const bgImg = await loadImage(template.backgroundLayerPath);
     ctx.drawImage(bgImg, 0, 0, targetW, targetH);
   }
@@ -618,17 +626,33 @@ export async function exportSheetToJpeg(
     ctx.restore();
   }
 
-  // 2. Placed photo slots
-  const photoMap = new Map(project.photos.map((p) => [p.id, p]));
-  const tplDir = path.dirname(template.psdFilePath);
   const refScale = targetH / 3600;
+  const allElements = sheet.elements || [];
+  const belowElements = allElements
+    .filter((el) => !el.hidden && el.placementLayer === 'below-slots')
+    .sort((a, b) => a.zOrder - b.zOrder);
+  const aboveElements = allElements
+    .filter((el) => !el.hidden && el.placementLayer === 'above-slots')
+    .sort((a, b) => a.zOrder - b.zOrder);
 
-  for (const slot of template.slots) {
+  await drawDesignElementsOnCtx(ctx, belowElements, targetW, targetH, tplDir, refScale);
+
+  // 2. Placed photo slots (honoring per-sheet moves/resizes/rotations + extra Canva frames)
+  const photoMap = new Map(project.photos.map((p) => [p.id, p]));
+  const effectiveSlots = resolveEffectiveSlots(sheet, template);
+
+  for (const slot of effectiveSlots) {
     if (slot.backdropFile) {
       const backdropPath = path.join(tplDir, slot.backdropFile);
       if (fs.existsSync(backdropPath)) {
         const bdImg = await loadImage(backdropPath);
-        ctx.drawImage(bdImg, 0, 0, targetW, targetH);
+        ctx.drawImage(
+          bdImg,
+          Math.round(slot.offsetX * scaleX),
+          Math.round(slot.offsetY * scaleY),
+          targetW,
+          targetH
+        );
       }
     }
 
@@ -643,6 +667,13 @@ export async function exportSheetToJpeg(
     const scaledCorner = placement?.cornerRadius ? Math.round(placement.cornerRadius * refScale) : 0;
 
     ctx.save();
+    if (slot.rotation) {
+      const cx = sx + sw / 2;
+      const cy = sy + sh / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate((slot.rotation * Math.PI) / 180);
+      ctx.translate(-cx, -cy);
+    }
     if (placement && typeof placement.opacity === 'number') {
       ctx.globalAlpha = Math.max(0.1, Math.min(1, placement.opacity));
     }
@@ -674,6 +705,13 @@ export async function exportSheetToJpeg(
     if (placement && (placement.borderWidth || 0) > 0) {
       const bw = Math.max(1, Math.round((placement.borderWidth || 0) * refScale));
       ctx.save();
+      if (slot.rotation) {
+        const cx = sx + sw / 2;
+        const cy = sy + sh / 2;
+        ctx.translate(cx, cy);
+        ctx.rotate((slot.rotation * Math.PI) / 180);
+        ctx.translate(-cx, -cy);
+      }
       ctx.strokeStyle = placement.borderColor || '#ffffff';
       ctx.lineWidth = bw;
       if (scaledCorner > 0) {
@@ -687,8 +725,9 @@ export async function exportSheetToJpeg(
     }
   }
 
-  // 3. Overlay / borders / decor
-  if (template.overlayLayerPath && fs.existsSync(template.overlayLayerPath)) {
+  // 3. Unpacked above-slot elements & custom Canva shapes (or fallback flat overlay PNG)
+  await drawDesignElementsOnCtx(ctx, aboveElements, targetW, targetH, tplDir, refScale);
+  if (!unpackedActive && template.overlayLayerPath && fs.existsSync(template.overlayLayerPath)) {
     const ovImg = await loadImage(template.overlayLayerPath);
     ctx.drawImage(ovImg, 0, 0, targetW, targetH);
   }
@@ -711,6 +750,112 @@ export async function exportSheetToJpeg(
 }
 
 /**
+ * Renders unpacked PSD artwork components and Canva-style vector shapes onto a target canvas context.
+ */
+async function drawDesignElementsOnCtx(
+  ctx: ReturnType<Canvas['getContext']>,
+  elements: DesignElement[],
+  targetW: number,
+  targetH: number,
+  tplDir: string,
+  refScale: number
+): Promise<void> {
+  for (const el of elements) {
+    if (el.hidden) continue;
+    const ex = Math.round(el.x * targetW);
+    const ey = Math.round(el.y * targetH);
+    const ew = Math.max(2, Math.round(el.width * targetW));
+    const eh = Math.max(2, Math.round(el.height * targetH));
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.02, Math.min(1, el.opacity ?? 1));
+    ctx.globalCompositeOperation = (el.blendMode || 'normal') as GlobalCompositeOperation;
+    if ((el.shadowBlur || 0) > 0) {
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = Math.round((el.shadowBlur || 0) * refScale);
+      ctx.shadowOffsetY = Math.round(4 * refScale);
+    }
+
+    const cx = ex + ew / 2;
+    const cy = ey + eh / 2;
+    if (el.rotation || el.flipH || el.flipV) {
+      ctx.translate(cx, cy);
+      if (el.rotation) ctx.rotate((el.rotation * Math.PI) / 180);
+      ctx.scale(el.flipH ? -1 : 1, el.flipV ? -1 : 1);
+      ctx.translate(-cx, -cy);
+    }
+
+    if (el.kind === 'psd-layer' && el.imageFile) {
+      const imgPath = path.join(tplDir, el.imageFile);
+      if (fs.existsSync(imgPath)) {
+        const img = await loadImage(imgPath);
+        ctx.drawImage(img, ex, ey, ew, eh);
+      }
+    } else if (el.kind === 'shape') {
+      const st = el.shapeType || 'rounded-rect';
+      const fillPrimary = el.fillColor || '#d97706';
+      let fillStyle: string | CanvasGradient = fillPrimary;
+      if (el.fillGradientEnd) {
+        const rad = (((el.gradientAngle ?? 135) - 90) * Math.PI) / 180;
+        const r = Math.max(ew, eh) / 2;
+        const g = ctx.createLinearGradient(
+          cx - Math.cos(rad) * r,
+          cy - Math.sin(rad) * r,
+          cx + Math.cos(rad) * r,
+          cy + Math.sin(rad) * r
+        );
+        g.addColorStop(0, fillPrimary);
+        g.addColorStop(1, el.fillGradientEnd);
+        fillStyle = g;
+      }
+
+      const drawPath = () => {
+        ctx.beginPath();
+        if (st === 'circle') {
+          ctx.ellipse(cx, cy, ew / 2, eh / 2, 0, 0, Math.PI * 2);
+        } else if (st === 'diamond') {
+          ctx.moveTo(cx, ey);
+          ctx.lineTo(ex + ew, cy);
+          ctx.lineTo(cx, ey + eh);
+          ctx.lineTo(ex, cy);
+          ctx.closePath();
+        } else if (st === 'heart') {
+          const pts = buildHeartPolygonPoints(ew, eh);
+          pts.forEach(([px, py], i) => {
+            if (i === 0) ctx.moveTo(ex + px, ey + py);
+            else ctx.lineTo(ex + px, ey + py);
+          });
+          ctx.closePath();
+        } else if (st === 'rounded-rect' || st === 'gold-frame') {
+          const rad = Math.min(ew / 2, eh / 2, Math.max(0, (el.cornerRadius ?? 28) * refScale));
+          ctx.roundRect(ex, ey, ew, eh, rad);
+        } else {
+          ctx.rect(ex, ey, ew, eh);
+        }
+      };
+
+      if (st === 'line') {
+        ctx.fillStyle = fillStyle;
+        ctx.fillRect(ex, cy - Math.max(1, (el.strokeWidth || 6) * refScale) / 2, ew, Math.max(2, (el.strokeWidth || 6) * refScale));
+      } else {
+        drawPath();
+        if (st !== 'gold-frame' && el.fillColor !== 'transparent') {
+          ctx.fillStyle = fillStyle;
+          ctx.fill();
+        }
+        const sw = el.strokeWidth ?? (st === 'gold-frame' ? 8 : 0);
+        if (sw > 0) {
+          ctx.strokeStyle = el.strokeColor || '#fbbf24';
+          ctx.lineWidth = Math.max(1, Math.round(sw * refScale));
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+}
+
+/**
  * Helper to draw per-slot custom borders (borderWidth + borderColor + cornerRadius) onto a canvas.
  */
 function drawCustomFrameBorders(
@@ -722,7 +867,7 @@ function drawCustomFrameBorders(
   refScale: number
 ): boolean {
   let drewAny = false;
-  for (const slot of template.slots) {
+  for (const slot of resolveEffectiveSlots(sheet, template)) {
     const placement = sheet.placements[slot.id];
     if (!placement || (placement.borderWidth || 0) <= 0) continue;
     const sx = Math.round(slot.x * scaleX);
@@ -733,6 +878,13 @@ function drawCustomFrameBorders(
     const bw = Math.max(1, Math.round((placement.borderWidth || 0) * refScale));
 
     ctx.save();
+    if (slot.rotation) {
+      const cx = sx + sw / 2;
+      const cy = sy + sh / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate((slot.rotation * Math.PI) / 180);
+      ctx.translate(-cx, -cy);
+    }
     ctx.strokeStyle = placement.borderColor || '#ffffff';
     ctx.lineWidth = bw;
     if (scaledCorner > 0) {
@@ -821,18 +973,43 @@ export async function exportSheetToPsd(
       scaleLayerTree(psd.children);
     }
 
-    // Build lookup for demo clipped layers & hidden watermark layers to remove, and slot base paths to inject user photos
+    // Build lookup for demo clipped layers, hidden layers/slots, per-sheet slotOverrides, & edited PSD artwork elements
     const demoClippedKeys = new Set<string>();
     const hiddenLayerKeys = new Set<string>(
       (template.hiddenLayerIds || []).map((id) => id.replace(/^L-/, ''))
     );
+    const slotOverrideMap = sheet.slotOverrides || {};
+    const hiddenSlotKeys = new Set<string>();
     const slotByBaseKey = new Map<string, TemplateSlot>();
     for (const slot of template.slots) {
+      const ov = slotOverrideMap[slot.id];
+      if (ov?.hidden && slot.layerPath && slot.layerPath.length > 0) {
+        hiddenSlotKeys.add(slot.layerPath.join('.'));
+        for (const cp of slot.clippedLayerPaths || []) {
+          demoClippedKeys.add(cp.join('.'));
+        }
+        continue;
+      }
       if (slot.layerPath && slot.layerPath.length > 0) {
-        slotByBaseKey.set(slot.layerPath.join('.'), slot);
+        const effSlot: TemplateSlot = {
+          ...slot,
+          x: typeof ov?.x === 'number' ? ov.x : slot.x,
+          y: typeof ov?.y === 'number' ? ov.y : slot.y,
+          width: typeof ov?.width === 'number' ? ov.width : slot.width,
+          height: typeof ov?.height === 'number' ? ov.height : slot.height,
+          rotation: typeof ov?.rotation === 'number' ? ov.rotation : slot.rotation,
+        };
+        slotByBaseKey.set(slot.layerPath.join('.'), effSlot);
       }
       for (const cp of slot.clippedLayerPaths || []) {
         demoClippedKeys.add(cp.join('.'));
+      }
+    }
+
+    const psdElemByKey = new Map<string, DesignElement>();
+    for (const el of sheet.elements || []) {
+      if (el.kind === 'psd-layer' && el.psdLayerPath && el.psdLayerPath.length > 0) {
+        psdElemByKey.set(el.psdLayerPath.join('.'), el);
       }
     }
 
@@ -848,26 +1025,86 @@ export async function exportSheetToPsd(
         const key = currentPath.join('.');
         const layer = children[i];
 
-        // Skip old sample clipped photo layers or user-hidden watermark/promo layers
+        // Skip old sample clipped photo layers, hidden watermarks, or user-deleted slots
         const isUnderHidden =
           hiddenLayerKeys.has(key) ||
+          hiddenSlotKeys.has(key) ||
           Array.from(hiddenLayerKeys).some((hk) => key.startsWith(`${hk}.`));
         if (demoClippedKeys.has(key) || isUnderHidden) {
           continue;
+        }
+
+        const editedEl = psdElemByKey.get(key);
+        if (editedEl?.hidden) {
+          layer.hidden = true;
         }
 
         if (layer.children) {
           layer.children = await rebuildWithUserPhotos(layer.children, currentPath);
         }
 
-        // Only strip placedLayer if layer dimensions were rescaled
-        if (needsScale) {
+        // Only strip placedLayer if layer dimensions were rescaled or layer was moved/resized
+        if (needsScale || editedEl) {
           delete layer.placedLayer;
         }
 
-        // If this layer is a Slot Base, apply cornerRadius (if any) & inject full-bleed photo with clipping: true
+        // Apply per-sheet move/resize/opacity edits on unpacked PSD artwork layer
+        if (editedEl && !editedEl.hidden) {
+          if (typeof editedEl.opacity === 'number') {
+            layer.opacity = Math.max(0.02, Math.min(1, editedEl.opacity));
+          }
+          if (editedEl.blendMode) {
+            layer.blendMode = editedEl.blendMode === 'soft-light' ? 'soft light' : editedEl.blendMode;
+          }
+          const movedOrScaled =
+            typeof editedEl.origX === 'number' &&
+            (Math.abs(editedEl.x - editedEl.origX) > 0.002 ||
+              Math.abs(editedEl.y - (editedEl.origY ?? editedEl.y)) > 0.002 ||
+              Math.abs(editedEl.width - (editedEl.origWidth ?? editedEl.width)) > 0.002 ||
+              Math.abs(editedEl.height - (editedEl.origHeight ?? editedEl.height)) > 0.002);
+          if (movedOrScaled && layer.canvas && layer.canvas.width > 0 && layer.canvas.height > 0) {
+            const nx = Math.round(editedEl.x * targetW);
+            const ny = Math.round(editedEl.y * targetH);
+            const nw = Math.max(2, Math.round(editedEl.width * targetW));
+            const nh = Math.max(2, Math.round(editedEl.height * targetH));
+            layer.canvas = scaleCanvas(
+              layer.canvas as unknown as Canvas,
+              nw,
+              nh
+            ) as unknown as HTMLCanvasElement;
+            layer.left = nx;
+            layer.top = ny;
+            layer.right = nx + nw;
+            layer.bottom = ny + nh;
+          }
+        }
+
+        // If this layer is a Slot Base, apply overrides + cornerRadius & inject full-bleed photo with clipping: true
         const matchedSlot = slotByBaseKey.get(key);
         if (matchedSlot) {
+          const origSlot = template.slots.find((s) => s.id === matchedSlot.id);
+          const slotChanged =
+            origSlot &&
+            (Math.abs(matchedSlot.x - origSlot.x) > 1 ||
+              Math.abs(matchedSlot.y - origSlot.y) > 1 ||
+              Math.abs(matchedSlot.width - origSlot.width) > 1 ||
+              Math.abs(matchedSlot.height - origSlot.height) > 1);
+          const sx = Math.round(matchedSlot.x * scaleX);
+          const sy = Math.round(matchedSlot.y * scaleY);
+          const sw = Math.max(2, Math.round(matchedSlot.width * scaleX));
+          const sh = Math.max(2, Math.round(matchedSlot.height * scaleY));
+          if (slotChanged && layer.canvas && layer.canvas.width > 0 && layer.canvas.height > 0) {
+            layer.canvas = scaleCanvas(
+              layer.canvas as unknown as Canvas,
+              sw,
+              sh
+            ) as unknown as HTMLCanvasElement;
+            layer.left = sx;
+            layer.top = sy;
+            layer.right = sx + sw;
+            layer.bottom = sy + sh;
+          }
+
           const placement = sheet.placements[matchedSlot.id];
           const refScale = targetH / 3600;
           const scaledCorner = placement?.cornerRadius ? Math.round(placement.cornerRadius * refScale) : 0;
@@ -881,11 +1118,6 @@ export async function exportSheetToPsd(
 
           const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
           if (photo && fs.existsSync(photo.filePath)) {
-            const sx = Math.round(matchedSlot.x * scaleX);
-            const sy = Math.round(matchedSlot.y * scaleY);
-            const sw = Math.round(matchedSlot.width * scaleX);
-            const sh = Math.round(matchedSlot.height * scaleY);
-
             const fullPhoto = await renderFullBleedPsdPhotoLayer(
               photo,
               sx,
@@ -916,9 +1148,20 @@ export async function exportSheetToPsd(
     psd.height = targetH;
     psd.children = (await rebuildWithUserPhotos(psd.children)) || [];
 
-    // Insert any custom feathered cover slots (added when PSD baked photo onto background)
-    for (const slot of template.slots) {
-      if (slot.layerPath && slot.layerPath.length > 0) continue;
+    // Insert custom cover slots & Canva extraSlots added on the sheet
+    const extraOrCustomSlots = [
+      ...template.slots.filter((s) => (!s.layerPath || s.layerPath.length === 0) && !slotOverrideMap[s.id]?.hidden),
+      ...(sheet.extraSlots || []).filter((s) => !slotOverrideMap[s.id]?.hidden),
+    ];
+    for (const rawSlot of extraOrCustomSlots) {
+      const ov = slotOverrideMap[rawSlot.id];
+      const slot = {
+        ...rawSlot,
+        x: typeof ov?.x === 'number' ? ov.x : rawSlot.x,
+        y: typeof ov?.y === 'number' ? ov.y : rawSlot.y,
+        width: typeof ov?.width === 'number' ? ov.width : rawSlot.width,
+        height: typeof ov?.height === 'number' ? ov.height : rawSlot.height,
+      };
       const placement = sheet.placements[slot.id];
       const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
       if (!photo || !fs.existsSync(photo.filePath)) continue;
@@ -933,6 +1176,26 @@ export async function exportSheetToPsd(
         top: Math.round(slot.y * scaleY),
         opacity: typeof placement.opacity === 'number' ? placement.opacity : 1,
         canvas: slotCanvas as unknown as HTMLCanvasElement,
+      });
+    }
+
+    // Add newly created Canva vector shapes as Photoshop pixel layers
+    const shapeElements = (sheet.elements || []).filter((el) => !el.hidden && el.kind === 'shape');
+    if (shapeElements.length > 0) {
+      const shapeCanvas = createCanvas(targetW, targetH);
+      await drawDesignElementsOnCtx(
+        shapeCanvas.getContext('2d'),
+        shapeElements,
+        targetW,
+        targetH,
+        path.dirname(template.psdFilePath),
+        targetH / 3600
+      );
+      psd.children.push({
+        name: 'Custom Design Elements',
+        left: 0,
+        top: 0,
+        canvas: shapeCanvas as unknown as HTMLCanvasElement,
       });
     }
 

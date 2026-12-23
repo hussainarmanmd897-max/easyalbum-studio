@@ -310,6 +310,11 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify({ templateId, layerId }),
     }),
+  unpackTemplateElements: (templateId) =>
+    apiFetch('/api/templates/unpack-elements', {
+      method: 'POST',
+      body: JSON.stringify({ templateId }),
+    }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>
     apiFetch('/api/fonts/install', {
