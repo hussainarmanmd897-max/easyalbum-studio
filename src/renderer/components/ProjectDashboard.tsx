@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   FolderOpen,
   LogOut,
@@ -10,6 +11,7 @@ import {
   Layers,
   Image as ImageIcon,
   Maximize2,
+  X,
 } from 'lucide-react';
 import { ALBUM_SIZE_PRESETS, createCustomPreset } from '../../shared/presets';
 import {
@@ -54,6 +56,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   const [customHeightIn, setCustomHeightIn] = useState(12);
   const [customDpi, setCustomDpi] = useState(300);
   const [customSpread, setCustomSpread] = useState(true);
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<AlbumProject | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,9 +309,9 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onDeleteProject(p.id)}
-                          title="Delete project"
-                          className="rounded-lg p-1.5 text-zinc-500 opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100"
+                          onClick={() => setPendingDeleteProject(p)}
+                          title="Delete client folder / project"
+                          className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-red-500/15 hover:text-red-400 sm:opacity-0 sm:group-hover:opacity-100"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -344,6 +347,75 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Confirmation Modal Before Deleting a Client Project / Folder */}
+      {pendingDeleteProject && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/40 bg-zinc-900 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/15 text-red-400">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-100">
+                    Delete Client Folder / Project?
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Please confirm before removing this client album.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteProject(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+              <div className="font-semibold text-zinc-100">{pendingDeleteProject.name}</div>
+              <div className="text-zinc-400">
+                Client: <span className="text-zinc-200">{pendingDeleteProject.clientName}</span> •{' '}
+                {pendingDeleteProject.occasion}
+              </div>
+              <div className="text-[11px] text-zinc-500">
+                {pendingDeleteProject.sheets.length} sheet(s) • {pendingDeleteProject.photos.length}{' '}
+                imported photo(s)
+              </div>
+            </div>
+
+            <p className="mt-3 text-[11px] leading-relaxed text-zinc-400">
+              This will permanently remove the saved project and all designed sheets from EasyAlbum.
+              Original photo files on your computer will stay untouched.
+            </p>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteProject(null)}
+                className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idToDelete = pendingDeleteProject.id;
+                  setPendingDeleteProject(null);
+                  onDeleteProject(idToDelete);
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Yes, Delete Client Folder
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

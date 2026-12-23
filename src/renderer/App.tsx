@@ -336,11 +336,13 @@ export default function App() {
   };
 
   const handleDeleteProject = async (projectId: string) => {
+    const target = projects.find((p) => p.id === projectId);
     await albumApi.deleteProject(projectId);
     setProjects((prev) => prev.filter((p) => p.id !== projectId));
     if (activeProject?.id === projectId) {
       setActiveProject(null);
     }
+    notify(`Deleted client project "${target?.name || projectId}".`);
   };
 
   // Photo Import
