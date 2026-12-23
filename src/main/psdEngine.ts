@@ -2365,6 +2365,7 @@ export async function redetectTemplateSlotsInPlace(
           }));
 
   // Clean up previous mask/text image extracts before regenerating
+  if (!fs.existsSync(tplDir)) return null;
   for (const fname of fs.readdirSync(tplDir)) {
     if (/^(mask-slot-|txt-)\d+\.png$/i.test(fname)) {
       fs.rmSync(path.join(tplDir, fname), { force: true });
