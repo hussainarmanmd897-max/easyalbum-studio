@@ -1078,6 +1078,34 @@ export default function App() {
     }
   };
 
+  const handleDeduplicatePsds = async () => {
+    notify('Checking PSD file content fingerprints (SHA-256) for duplicates...');
+    try {
+      const res = await albumApi.deduplicateTemplates();
+      const freshList = await albumApi.listTemplates();
+      setTemplates(freshList);
+
+      const remap = res.remappedIds || {};
+      const proj = activeProjectRef.current;
+      if (proj && Object.keys(remap).length > 0) {
+        const nextSheets = proj.sheets.map((s) =>
+          remap[s.templateId] ? { ...s, templateId: remap[s.templateId] } : s
+        );
+        await persistProject({ ...proj, sheets: nextSheets }, false);
+      }
+
+      if (res.removedCount > 0) {
+        notify(
+          `Removed ${res.removedCount} duplicate PSD copy/copies matched by file content (${res.keptCount} unique PSDs kept).`
+        );
+      } else {
+        notify(`No duplicate PSDs found — all ${res.keptCount} Market PSD(s) have unique content.`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Duplicate scan failed.');
+    }
+  };
+
   const handlePickPhotoForSlot = async (slotId: string) => {
     if (!activeProject || !activeSheet) return;
     if (selectedPhotoIds.size > 0) {
@@ -1939,6 +1967,7 @@ export default function App() {
           onChangeTemplateCategory={(tpl, occ, lbl) => void handleChangeTemplateCategory(tpl, occ, lbl)}
           onRedetectSlots={(tpl) => handleRedetectTemplateSlots(tpl)}
           onRedetectAllPsds={() => handleRedetectAllMarketPsds()}
+          onDeduplicatePsds={() => handleDeduplicatePsds()}
           onOpenSlotFixer={(tpl) => setFixingSlotTemplate(tpl)}
           onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
           onUseTemplateWithText={(tpl, texts, target) => void handleUseTemplateWithText(tpl, texts, target)}
@@ -2004,6 +2033,17 @@ export default function App() {
                     Scan Folder
                   </button>
                 </div>
+                {templates.some((t) => t.source === 'market-psd') && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeduplicatePsds()}
+                    title="Find & clean duplicate PSDs by file content hash (keeps distinct PSDs with matching names like 001.psd)"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/80 py-1 text-[10.5px] font-medium text-zinc-300 hover:border-sky-400/50 hover:text-sky-200"
+                  >
+                    <Sparkles className="h-3 w-3 text-sky-400" />
+                    Clean Duplicate PSDs
+                  </button>
+                )}
                 <input
                   type="search"
                   value={templateSearch}

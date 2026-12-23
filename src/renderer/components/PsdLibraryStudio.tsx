@@ -44,6 +44,7 @@ interface PsdLibraryStudioProps {
   ) => void;
   onRedetectSlots?: (tpl: AlbumTemplate) => Promise<void> | void;
   onRedetectAllPsds?: () => Promise<void> | void;
+  onDeduplicatePsds?: () => Promise<void> | void;
   onOpenSlotFixer?: (tpl: AlbumTemplate) => void;
   onDeleteTemplate: (tpl: AlbumTemplate) => void;
   onUseTemplateWithText: (
@@ -67,12 +68,14 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
   onChangeTemplateCategory,
   onRedetectSlots,
   onRedetectAllPsds,
+  onDeduplicatePsds,
   onOpenSlotFixer,
   onDeleteTemplate,
   onUseTemplateWithText,
 }) => {
   const [rescanningId, setRescanningId] = useState<string | null>(null);
   const [rescanningAll, setRescanningAll] = useState(false);
+  const [deduping, setDeduping] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [newCatOpen, setNewCatOpen] = useState(false);
@@ -318,6 +321,25 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
             >
               <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${rescanningAll ? 'animate-spin' : ''}`} />
               {rescanningAll ? 'Re-Scanning All...' : 'Re-Scan All PSDs'}
+            </button>
+          )}
+          {onDeduplicatePsds && templates.some((t) => t.source === 'market-psd') && (
+            <button
+              type="button"
+              disabled={deduping}
+              onClick={async () => {
+                setDeduping(true);
+                try {
+                  await onDeduplicatePsds();
+                } finally {
+                  setDeduping(false);
+                }
+              }}
+              title="Find & remove duplicate PSD files using exact file content hash (safe even when different PSDs share names like 001.psd)"
+              className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+              {deduping ? 'Checking...' : 'Clean Duplicate PSDs'}
             </button>
           )}
           <button

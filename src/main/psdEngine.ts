@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -30,6 +31,55 @@ import {
 import { getProjectsDir, getTemplatesDir } from './paths';
 
 let canvasInitialized = false;
+
+async function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+async function ensureTemplateFileHash(tpl: AlbumTemplate): Promise<string | null> {
+  if (tpl.sourceFileHash) return tpl.sourceFileHash;
+  const srcPath = tpl.psdFilePath;
+  if (!srcPath || !fs.existsSync(srcPath)) return null;
+  try {
+    const hash = await computeFileSha256(srcPath);
+    const stat = fs.statSync(srcPath);
+    const jsonPath = path.join(path.dirname(srcPath), 'template.json');
+    if (fs.existsSync(jsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+      parsed.sourceFileHash = hash;
+      if (!parsed.sourceFileSize) parsed.sourceFileSize = stat.size;
+      fs.writeFileSync(jsonPath, JSON.stringify(parsed, null, 2), 'utf-8');
+    }
+    tpl.sourceFileHash = hash;
+    return hash;
+  } catch {
+    return null;
+  }
+}
+
+async function findDuplicateMarketTemplate(
+  psdPath: string,
+  fileSize?: number
+): Promise<{ hash: string; match: AlbumTemplate | null }> {
+  const size = typeof fileSize === 'number' ? fileSize : fs.statSync(psdPath).size;
+  const hash = await computeFileSha256(psdPath);
+  const existingList = await listAllTemplates();
+  for (const t of existingList) {
+    if (t.source !== 'market-psd') continue;
+    if (t.sourceFileHash === hash) return { hash, match: t };
+    if (!t.sourceFileHash && (!t.sourceFileSize || t.sourceFileSize === size)) {
+      const existingHash = await ensureTemplateFileHash(t);
+      if (existingHash === hash) return { hash, match: t };
+    }
+  }
+  return { hash, match: null };
+}
 
 function canvasToSharp(canvas: Canvas) {
   return sharp(canvas.data(), {
@@ -1187,6 +1237,10 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
   scaled.getContext('2d').drawImage(previewCanvas, 0, 0, pw, ph);
 
   const dpi = Math.round(psd.imageResources?.resolutionInfo?.horizontalResolution || 300);
+  const dupCheck = await findDuplicateMarketTemplate(psdPath, stat.size).catch(() => ({
+    hash: '',
+    match: null as AlbumTemplate | null,
+  }));
 
   return {
     sourcePsdPath: psdPath,
@@ -1198,6 +1252,13 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     previewDataUrl: scaled.toDataURL('image/png'),
     layers,
     detectedSlotLayerIds: Array.from(autoSlotIds),
+    duplicateOf: dupCheck.match
+      ? {
+          id: dupCheck.match.id,
+          name: dupCheck.match.name,
+          categoryLabel: dupCheck.match.categoryLabel,
+        }
+      : undefined,
   };
 }
 
@@ -1973,6 +2034,7 @@ export async function importMarketPsdTemplate(
   fs.copyFileSync(params.sourcePsdPath, destPsdPath);
 
   const stat = fs.statSync(destPsdPath);
+  const sourceFileHash = await computeFileSha256(destPsdPath);
   const readSourcePath =
     lastParsedPsdCache && lastParsedPsdCache.path === params.sourcePsdPath
       ? params.sourcePsdPath
@@ -2012,6 +2074,7 @@ export async function importMarketPsdTemplate(
     designElements: assets.designElements.length > 0 ? assets.designElements : undefined,
     elementsSynced: assets.designElements.length > 0 ? 1 : undefined,
     sourceFileSize: stat.size,
+    sourceFileHash,
     sourceFileName: path.basename(params.sourcePsdPath),
     hiddenLayerIds: params.hiddenLayerIds?.length ? params.hiddenLayerIds : undefined,
     slots: assets.slots,
@@ -3189,14 +3252,19 @@ export async function batchImportMarketPsdFolder(
   const imported: AlbumTemplate[] = [];
   const skipped: Array<{ file: string; reason: string }> = [];
 
-  // Build deduplication set from already-imported templates (skip re-scanning identical PSDs)
-  const existingSignatures = new Set<string>();
+  // Build content-based SHA-256 deduplication index (never relies on filename alone,
+  // so different PSDs named "001.psd" stay separate while renamed identical copies are caught!)
+  const existingByHash = new Map<string, AlbumTemplate>();
+  const existingBySize = new Map<number, AlbumTemplate[]>();
   try {
     const existingList = await listAllTemplates();
     for (const t of existingList) {
-      if (t.source === 'market-psd' && t.sourceFileSize) {
-        const origBase = path.basename(t.sourceFileName || t.name, '.psd').toLowerCase();
-        existingSignatures.add(`${origBase}::${t.sourceFileSize}`);
+      if (t.source !== 'market-psd') continue;
+      if (t.sourceFileHash) existingByHash.set(t.sourceFileHash, t);
+      if (t.sourceFileSize) {
+        const arr = existingBySize.get(t.sourceFileSize) || [];
+        arr.push(t);
+        existingBySize.set(t.sourceFileSize, arr);
       }
     }
   } catch {
@@ -3210,11 +3278,21 @@ export async function batchImportMarketPsdFolder(
 
     try {
       const fStat = fs.statSync(psdFile);
-      const sig = `${baseName.toLowerCase()}::${fStat.size}`;
-      if (existingSignatures.has(sig)) {
+      const fileHash = await computeFileSha256(psdFile);
+
+      // Lazily compute hashes for any legacy templates sharing this exact byte size
+      for (const cand of existingBySize.get(fStat.size) || []) {
+        if (!cand.sourceFileHash) {
+          const ch = await ensureTemplateFileHash(cand);
+          if (ch) existingByHash.set(ch, cand);
+        }
+      }
+
+      const existingDup = existingByHash.get(fileHash);
+      if (existingDup) {
         skipped.push({
           file: path.basename(psdFile),
-          reason: 'Already imported in template library',
+          reason: `Already imported as "${existingDup.name}"`,
         });
         continue;
       }
@@ -3243,7 +3321,7 @@ export async function batchImportMarketPsdFolder(
         selectedSlotLayerIds: info.detectedSlotLayerIds,
       });
       imported.push(tpl);
-      existingSignatures.add(sig);
+      existingByHash.set(fileHash, tpl);
     } catch (err) {
       skipped.push({
         file: path.basename(psdFile),
@@ -3261,6 +3339,106 @@ export async function batchImportMarketPsdFolder(
   }
 
   return { imported, skipped };
+}
+
+/**
+ * Finds and safely removes duplicate Market PSD templates using exact SHA-256 content fingerprints.
+ * Different designs with the same filename (e.g. "001.psd" from two different packs) are untouched;
+ * identical PSD copies are deduplicated while remapping any saved album sheets cleanly to the kept copy.
+ */
+export async function findAndRemoveDuplicatePsds(): Promise<{
+  removedCount: number;
+  keptCount: number;
+  groups: Array<{ keptName: string; removedNames: string[] }>;
+  remappedIds: Record<string, string>;
+}> {
+  const all = await listAllTemplates();
+  const market = all.filter((t) => t.source === 'market-psd');
+
+  // Track which template IDs are actively referenced inside saved client projects
+  const usedCounts = new Map<string, number>();
+  const projectsDir = getProjectsDir();
+  if (fs.existsSync(projectsDir)) {
+    for (const file of fs.readdirSync(projectsDir)) {
+      if (!file.endsWith('.json')) continue;
+      try {
+        const proj = JSON.parse(fs.readFileSync(path.join(projectsDir, file), 'utf-8')) as AlbumProject;
+        for (const s of proj.sheets || []) {
+          usedCounts.set(s.templateId, (usedCounts.get(s.templateId) || 0) + 1);
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
+
+  // Group by SHA-256 hash (pre-grouping by file size makes scanning large libraries near-instant)
+  const byHash = new Map<string, AlbumTemplate[]>();
+  for (const tpl of market) {
+    const hash = await ensureTemplateFileHash(tpl);
+    if (!hash) continue;
+    const list = byHash.get(hash) || [];
+    list.push(tpl);
+    byHash.set(hash, list);
+  }
+
+  const remappedIds: Record<string, string> = {};
+  const groups: Array<{ keptName: string; removedNames: string[] }> = [];
+  let removedCount = 0;
+
+  for (const list of byHash.values()) {
+    if (list.length <= 1) continue;
+    // Prefer template already used in client albums, then oldest createdAt
+    const sorted = [...list].sort((a, b) => {
+      const ua = usedCounts.get(a.id) || 0;
+      const ub = usedCounts.get(b.id) || 0;
+      if (ub !== ua) return ub - ua;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+    const keeper = sorted[0];
+    const dupes = sorted.slice(1);
+    const removedNames: string[] = [];
+    for (const d of dupes) {
+      remappedIds[d.id] = keeper.id;
+      if (deleteTemplateById(d.id)) {
+        removedCount++;
+        removedNames.push(d.name);
+      }
+    }
+    if (removedNames.length > 0) {
+      groups.push({ keptName: keeper.name, removedNames });
+    }
+  }
+
+  // Remap any saved project sheets pointing to removed duplicate IDs -> kept ID
+  if (Object.keys(remappedIds).length > 0 && fs.existsSync(projectsDir)) {
+    for (const file of fs.readdirSync(projectsDir)) {
+      if (!file.endsWith('.json')) continue;
+      const pPath = path.join(projectsDir, file);
+      try {
+        const proj = JSON.parse(fs.readFileSync(pPath, 'utf-8')) as AlbumProject;
+        let dirty = false;
+        const nextSheets = (proj.sheets || []).map((s) => {
+          const replacementId = remappedIds[s.templateId];
+          if (!replacementId) return s;
+          dirty = true;
+          return { ...s, templateId: replacementId };
+        });
+        if (dirty) {
+          fs.writeFileSync(pPath, JSON.stringify({ ...proj, sheets: nextSheets }, null, 2), 'utf-8');
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
+
+  return {
+    removedCount,
+    keptCount: market.length - removedCount,
+    groups,
+    remappedIds,
+  };
 }
 
 export async function saveSheetAsTemplate(params: {

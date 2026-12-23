@@ -45,6 +45,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  findAndRemoveDuplicatePsds,
   hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   inspectExistingTemplatePsd,
@@ -545,6 +546,11 @@ const server = http.createServer(async (req, res) => {
       const { templateId } = await readJsonBody<{ templateId: string }>(req);
       const updated = await unpackTemplateDesignElements(templateId);
       sendJson(res, 200, updated);
+      return;
+    }
+    if (pathname === '/api/templates/deduplicate' && req.method === 'POST') {
+      const summary = await findAndRemoveDuplicatePsds();
+      sendJson(res, 200, summary);
       return;
     }
     if (pathname === '/api/templates/redetect-all' && req.method === 'POST') {

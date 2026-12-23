@@ -21,6 +21,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  findAndRemoveDuplicatePsds,
   hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   initAgPsdCanvas,
@@ -1274,6 +1275,82 @@ async function main() {
   );
   await deleteTemplateById(ulTpl.id);
   console.log('   OK: Unlocked PSD artwork, Canva shapes, slot overrides & exports verified.');
+
+  // 16. Test SHA-256 Content-Based PSD Deduplication (Same Name != Same Content; Renamed Copy == Duplicate)
+  console.log('16. Testing content-hash PSD deduplication across matching filenames & renamed copies...');
+  const dupPack1 = path.join(tmpDir, 'dup_pack_1');
+  const dupPack2 = path.join(tmpDir, 'dup_pack_2');
+  fs.mkdirSync(dupPack1, { recursive: true });
+  fs.mkdirSync(dupPack2, { recursive: true });
+
+  const makeSimpleSlotPsd = (slotFillHex: string): Buffer => {
+    const bg = createCanvas(720, 450);
+    bg.getContext('2d').fillStyle = '#ffffff';
+    bg.getContext('2d').fillRect(0, 0, 720, 450);
+    const sh = createCanvas(300, 300);
+    sh.getContext('2d').fillStyle = slotFillHex;
+    sh.getContext('2d').fillRect(0, 0, 300, 300);
+    const sm = createCanvas(300, 300);
+    sm.getContext('2d').fillStyle = '#f59e0b';
+    sm.getContext('2d').fillRect(0, 0, 300, 300);
+    return Buffer.from(
+      writePsdBuffer({
+        width: 720,
+        height: 450,
+        channels: 3,
+        bitsPerChannel: 8,
+        colorMode: 3,
+        children: [
+          { name: 'BG', left: 0, top: 0, right: 720, bottom: 450, canvas: bg as unknown as HTMLCanvasElement },
+          { name: 'Slot A', left: 40, top: 75, right: 340, bottom: 375, canvas: sh as unknown as HTMLCanvasElement },
+          { name: 'Photo A', left: 40, top: 75, right: 340, bottom: 375, clipping: true, canvas: sm as unknown as HTMLCanvasElement },
+        ],
+      })
+    );
+  };
+
+  // Same filename "001.psd" in two different packs with DIFFERENT content
+  const p1Path = path.join(dupPack1, '001.psd');
+  const p2SameNamePath = path.join(dupPack2, '001.psd');
+  fs.writeFileSync(p1Path, makeSimpleSlotPsd('#111827'));
+  fs.writeFileSync(p2SameNamePath, makeSimpleSlotPsd('#065f46'));
+  // Exact byte copy of pack1/001.psd under a DIFFERENT filename
+  const p2RenamedCopyPath = path.join(dupPack2, 'renamed_copy_001.psd');
+  fs.copyFileSync(p1Path, p2RenamedCopyPath);
+
+  const pack1Res = await batchImportMarketPsdFolder(dupPack1, 'Wedding');
+  assert.strictEqual(pack1Res.imported.length, 1, 'Expected pack1/001.psd to import');
+  const keptId = pack1Res.imported[0].id;
+
+  // inspectMarketPsd must flag renamed_copy_001.psd as duplicateOf keptId, while 001.psd (green) is NOT a duplicate
+  const copyInsp = await inspectMarketPsd(p2RenamedCopyPath);
+  const diffSameNameInsp = await inspectMarketPsd(p2SameNamePath);
+  assert.strictEqual(copyInsp.duplicateOf?.id, keptId, 'Renamed identical copy must detect duplicateOf by SHA-256');
+  assert.strictEqual(diffSameNameInsp.duplicateOf, undefined, 'Different PSD sharing filename "001.psd" must NOT be flagged as duplicate');
+
+  // batchImportMarketPsdFolder on pack2 should import 001.psd (unique) and skip renamed_copy_001.psd (duplicate)
+  const pack2Res = await batchImportMarketPsdFolder(dupPack2, 'Haldi');
+  assert.strictEqual(pack2Res.imported.length, 1, 'Expected pack2/001.psd (different design, same name) to import');
+  assert(
+    pack2Res.skipped.some((s) => s.file === 'renamed_copy_001.psd'),
+    'Expected renamed_copy_001.psd to be skipped as content duplicate'
+  );
+
+  // Force-import an intentional extra copy, then test findAndRemoveDuplicatePsds cleanup
+  const forcedCopy = await importMarketPsdTemplate({
+    sourcePsdPath: p2RenamedCopyPath,
+    name: 'Accidental Second Copy',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: copyInsp.detectedSlotLayerIds,
+  });
+  const dedupRes = await findAndRemoveDuplicatePsds();
+  assert(dedupRes.removedCount >= 1, 'Expected duplicate copy to be removed by content hash');
+  assert(dedupRes.remappedIds[forcedCopy.id] === keptId, 'Expected duplicate ID to remap to original keeper ID');
+
+  await deleteTemplateById(keptId);
+  await deleteTemplateById(pack2Res.imported[0].id);
+  console.log('   OK: Content-hash PSD deduplication verified (unique names kept, renamed duplicates cleaned).');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

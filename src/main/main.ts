@@ -50,6 +50,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  findAndRemoveDuplicatePsds,
   hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   ImportMarketPsdParams,
@@ -261,6 +262,10 @@ ipcMain.handle(
     return unpackTemplateDesignElements(templateId);
   }
 );
+
+ipcMain.handle('templates:deduplicate', () => {
+  return findAndRemoveDuplicatePsds();
+});
 
 ipcMain.handle('templates:redetectAll', () => {
   return redetectAllMarketPsds();

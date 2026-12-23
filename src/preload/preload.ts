@@ -59,6 +59,12 @@ export interface DesktopApi {
     layerId: string
   ) => Promise<{ updatedTemplates: AlbumTemplate[]; updatedCount: number }>;
   unpackTemplateElements: (templateId: string) => Promise<AlbumTemplate | null>;
+  deduplicateTemplates: () => Promise<{
+    removedCount: number;
+    keptCount: number;
+    groups: Array<{ keptName: string; removedNames: string[] }>;
+    remappedIds: Record<string, string>;
+  }>;
   onPsdImportProgress: (cb: (ev: BatchPsdImportProgress) => void) => () => void;
   listFonts: () => Promise<CustomFontItem[]>;
   installFonts: (filePaths: string[]) => Promise<CustomFontItem[]>;
@@ -136,6 +142,7 @@ const api: DesktopApi = {
     ipcRenderer.invoke('templates:hideWatermarkBatch', templateId, layerId),
   unpackTemplateElements: (templateId) =>
     ipcRenderer.invoke('templates:unpackElements', templateId),
+  deduplicateTemplates: () => ipcRenderer.invoke('templates:deduplicate'),
   onPsdImportProgress: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
     ipcRenderer.on('templates:importProgress', listener);

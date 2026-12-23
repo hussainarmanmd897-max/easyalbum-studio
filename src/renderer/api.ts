@@ -315,6 +315,11 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify({ templateId }),
     }),
+  deduplicateTemplates: () =>
+    apiFetch('/api/templates/deduplicate', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>
     apiFetch('/api/fonts/install', {

@@ -106,6 +106,18 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
         );
         const info = await inspectUploadedOrLocalPath(psdPath);
 
+        if (info.duplicateOf) {
+          if (paths.length === 1) {
+            applyInspectionToReview(info);
+            setError(
+              `Duplicate PSD skipped in Auto-Import: already in your library as "${info.duplicateOf.name}". Click "Import Copy Anyway" below only if you intentionally want a duplicate.`
+            );
+            return;
+          }
+          skippedNames.push(`${info.fileName} (already "${info.duplicateOf.name}")`);
+          continue;
+        }
+
         if (info.detectedSlotLayerIds.length === 0) {
           if (paths.length === 1) {
             // Fall back smoothly to visual picker for this unusual PSD
@@ -460,6 +472,18 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
+              {inspection.duplicateOf && (
+                <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
+                  <strong>Already Imported:</strong> Identical PSD file content already exists in
+                  your library as{' '}
+                  <strong className="text-amber-300">&ldquo;{inspection.duplicateOf.name}&rdquo;</strong>
+                  {inspection.duplicateOf.categoryLabel
+                    ? ` (${inspection.duplicateOf.categoryLabel})`
+                    : ''}
+                  . You don&rsquo;t need to import it twice — click <strong>Cancel</strong> to avoid
+                  duplicates, or import intentionally below.
+                </div>
+              )}
               {/* Interactive Exact-Aspect Visual Preview + Click-on-Frame Layer Picker */}
               <PsdLayerPreviewPicker
                 inspection={inspection}
@@ -584,7 +608,9 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                 )}
                 {saving
                   ? 'Importing PSD...'
-                  : `Import & Apply PSD Now (${selectedSlotIds.size} frames)`}
+                  : inspection.duplicateOf
+                    ? `Import Copy Anyway (${selectedSlotIds.size} frames)`
+                    : `Import & Apply PSD Now (${selectedSlotIds.size} frames)`}
               </button>
             </>
           )}

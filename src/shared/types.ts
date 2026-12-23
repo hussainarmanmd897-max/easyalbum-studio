@@ -158,8 +158,9 @@ export interface AlbumTemplate {
   designElements?: DesignElement[];
   /** Sync version so existing Market PSDs can unpack editable elements cleanly */
   elementsSynced?: number;
-  /** Original source PSD size & filename (for duplicate-free batch folder scanning even after rename) */
+  /** Original source PSD size, SHA-256 content hash, and filename (for exact duplicate detection even across renames) */
   sourceFileSize?: number;
+  sourceFileHash?: string;
   sourceFileName?: string;
   /** Optional PSD layer IDs hidden/removed by the user (e.g., pack watermarks / promo cards) */
   hiddenLayerIds?: string[];
@@ -202,6 +203,7 @@ export interface ParsedPsdInspection {
   currentlyActiveLayerIds?: string[];
   currentlyHiddenLayerIds?: string[];
   existingCustomRects?: CustomSlotRect[];
+  duplicateOf?: { id: string; name: string; categoryLabel?: string };
 }
 
 export interface PhotoItem {
