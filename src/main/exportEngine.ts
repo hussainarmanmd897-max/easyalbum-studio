@@ -821,8 +821,11 @@ export async function exportSheetToPsd(
       scaleLayerTree(psd.children);
     }
 
-    // Build lookup for demo clipped layers to remove and slot base paths to inject user photos above
+    // Build lookup for demo clipped layers & hidden watermark layers to remove, and slot base paths to inject user photos
     const demoClippedKeys = new Set<string>();
+    const hiddenLayerKeys = new Set<string>(
+      (template.hiddenLayerIds || []).map((id) => id.replace(/^L-/, ''))
+    );
     const slotByBaseKey = new Map<string, TemplateSlot>();
     for (const slot of template.slots) {
       if (slot.layerPath && slot.layerPath.length > 0) {
@@ -845,8 +848,11 @@ export async function exportSheetToPsd(
         const key = currentPath.join('.');
         const layer = children[i];
 
-        // Skip old sample clipped photo layers from the template
-        if (demoClippedKeys.has(key)) {
+        // Skip old sample clipped photo layers or user-hidden watermark/promo layers
+        const isUnderHidden =
+          hiddenLayerKeys.has(key) ||
+          Array.from(hiddenLayerKeys).some((hk) => key.startsWith(`${hk}.`));
+        if (demoClippedKeys.has(key) || isUnderHidden) {
           continue;
         }
 

@@ -45,6 +45,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   inspectExistingTemplatePsd,
   inspectMarketPsd,
@@ -514,17 +515,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === '/api/templates/redetect-slots' && req.method === 'POST') {
-      const { templateId, overrideSelectedLayerIds, customRects } = await readJsonBody<{
-        templateId: string;
-        overrideSelectedLayerIds?: string[];
-        customRects?: CustomSlotRect[];
-      }>(req);
+      const { templateId, overrideSelectedLayerIds, customRects, overrideHiddenLayerIds } =
+        await readJsonBody<{
+          templateId: string;
+          overrideSelectedLayerIds?: string[];
+          customRects?: CustomSlotRect[];
+          overrideHiddenLayerIds?: string[];
+        }>(req);
       const updated = await redetectTemplateSlotsInPlace(
         templateId,
         overrideSelectedLayerIds,
-        customRects
+        customRects,
+        overrideHiddenLayerIds
       );
       sendJson(res, 200, updated);
+      return;
+    }
+    if (pathname === '/api/templates/hide-watermark-batch' && req.method === 'POST') {
+      const { templateId, layerId } = await readJsonBody<{
+        templateId: string;
+        layerId: string;
+      }>(req);
+      const resData = await hideLayerAcrossMatchingPsds(templateId, layerId);
+      sendJson(res, 200, resData);
       return;
     }
     if (pathname === '/api/templates/redetect-all' && req.method === 'POST') {

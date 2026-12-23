@@ -21,20 +21,25 @@ interface PsdSlotFixerModalProps {
   onSaveSlots: (
     tpl: AlbumTemplate,
     selectedLayerIds: string[],
-    customRects: CustomSlotRect[]
+    customRects: CustomSlotRect[],
+    hiddenLayerIds: string[]
   ) => Promise<void>;
+  onHideWatermarkAcrossAll?: (tpl: AlbumTemplate, layerId: string) => Promise<void>;
 }
 
 export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
   template,
   onClose,
   onSaveSlots,
+  onHideWatermarkAcrossAll,
 }) => {
   const [inspection, setInspection] = useState<ParsedPsdInspection | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [busyHideAll, setBusyHideAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedLayerIds, setSelectedLayerIds] = useState<Set<string>>(new Set());
+  const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
   const [customRects, setCustomRects] = useState<CustomSlotRect[]>([]);
   const [drawMode, setDrawMode] = useState(false);
 
@@ -62,6 +67,7 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
             ? res.currentlyActiveLayerIds
             : res.detectedSlotLayerIds;
         setSelectedLayerIds(new Set(initial));
+        setHiddenLayerIds(new Set(res.currentlyHiddenLayerIds || []));
         setCustomRects(res.existingCustomRects || []);
       })
       .catch((err) => {
@@ -86,6 +92,45 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
       else next.add(id);
       return next;
     });
+    setHiddenLayerIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  const toggleHideLayer = (id: string) => {
+    setHiddenLayerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+        setSelectedLayerIds((slotPrev) => {
+          if (!slotPrev.has(id)) return slotPrev;
+          const slotNext = new Set(slotPrev);
+          slotNext.delete(id);
+          return slotNext;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleHideAcrossAll = async (layerId: string) => {
+    if (!template || !onHideWatermarkAcrossAll) return;
+    setBusyHideAll(true);
+    setError(null);
+    try {
+      await onHideWatermarkAcrossAll(template, layerId);
+      setHiddenLayerIds((prev) => new Set(prev).add(layerId));
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyHideAll(false);
+    }
   };
 
   const addPresetSideCover = (side: 'left' | 'right') => {
@@ -117,7 +162,12 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      await onSaveSlots(template, Array.from(selectedLayerIds), customRects);
+      await onSaveSlots(
+        template,
+        Array.from(selectedLayerIds),
+        customRects,
+        Array.from(hiddenLayerIds)
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -228,6 +278,10 @@ export const PsdSlotFixerModal: React.FC<PsdSlotFixerModalProps> = ({
                 inspection={inspection}
                 selectedLayerIds={selectedLayerIds}
                 onToggleLayer={toggleLayer}
+                hiddenLayerIds={hiddenLayerIds}
+                onToggleHideLayer={toggleHideLayer}
+                onHideAcrossAll={onHideWatermarkAcrossAll ? handleHideAcrossAll : undefined}
+                busyHideAll={busyHideAll}
                 customRects={customRects}
                 onRemoveCustomRect={(idx) =>
                   setCustomRects((prev) => prev.filter((_, i) => i !== idx))

@@ -1179,6 +1179,7 @@ export interface ImportMarketPsdParams {
   categoryLabel?: string;
   sizePresetId: string;
   selectedSlotLayerIds: string[];
+  hiddenLayerIds?: string[];
 }
 
 async function extractPsdTextAndSplitExclusions(params: {
@@ -1186,18 +1187,34 @@ async function extractPsdTextAndSplitExclusions(params: {
   flat: FlatLayerNode[];
   selectedSet: Set<string>;
   demoClippedIds: Set<string>;
+  hiddenIds?: Set<string>;
   tplDir: string;
   compositeOnly: boolean;
 }): Promise<{
   bgExclude: Set<string>;
   overlayExclude: Set<string>;
+  hiddenTreeIds: Set<string>;
   slotBackdrops: Map<string, Set<string>>;
   extractedTextLayers: TextOverlay[];
 }> {
-  const { psd, flat, selectedSet, demoClippedIds, tplDir, compositeOnly } = params;
+  const { psd, flat, selectedSet, demoClippedIds, hiddenIds, tplDir, compositeOnly } = params;
+  const hiddenTreeIds = new Set<string>(hiddenIds || []);
+  if (hiddenTreeIds.size > 0) {
+    const hiddenPaths = flat.filter((n) => hiddenTreeIds.has(n.id)).map((n) => n.path);
+    for (const n of flat) {
+      if (hiddenTreeIds.has(n.id)) {
+        for (const cf of collectClippedFollowers(n)) {
+          hiddenTreeIds.add(cf.id);
+        }
+      } else if (hiddenPaths.some((hp) => isDescendantPath(hp, n.path))) {
+        hiddenTreeIds.add(n.id);
+      }
+    }
+  }
+
   const slotEntries: Array<{ id: string; idx: number; path: number[]; bounds: LayerRect }> = [];
   flat.forEach((node, idx) => {
-    if (selectedSet.has(node.id)) {
+    if (selectedSet.has(node.id) && !hiddenTreeIds.has(node.id)) {
       slotEntries.push({ id: node.id, idx, path: node.path, bounds: getNodeBounds(node) });
     }
   });
@@ -1211,8 +1228,8 @@ async function extractPsdTextAndSplitExclusions(params: {
   }
 
   const minSlotIdx = slotEntries.length ? slotEntries[0].idx : flat.length;
-  const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds]);
-  const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds]);
+  const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds, ...hiddenTreeIds]);
+  const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds, ...hiddenTreeIds]);
   const slotBackdrops = new Map<string, Set<string>>();
 
   const overlapsRect = (a: LayerRect, b: LayerRect) =>
@@ -1226,6 +1243,7 @@ async function extractPsdTextAndSplitExclusions(params: {
       selectedSet.has(node.id) ||
       demoClippedIds.has(node.id) ||
       slotDescendantIds.has(node.id) ||
+      hiddenTreeIds.has(node.id) ||
       node.isGroup
     ) {
       return;
@@ -1258,7 +1276,14 @@ async function extractPsdTextAndSplitExclusions(params: {
 
   const extractedTextLayers: TextOverlay[] = [];
   for (const node of flat) {
-    if (selectedSet.has(node.id) || demoClippedIds.has(node.id) || slotDescendantIds.has(node.id)) continue;
+    if (
+      selectedSet.has(node.id) ||
+      demoClippedIds.has(node.id) ||
+      slotDescendantIds.has(node.id) ||
+      hiddenTreeIds.has(node.id)
+    ) {
+      continue;
+    }
     if (node.isGroup || node.hiddenInTree || !node.layer.text?.text) continue;
     const rawText = node.layer.text.text.replace(/\r\n?/g, '\n').trim();
     if (!rawText) continue;
@@ -1331,7 +1356,7 @@ async function extractPsdTextAndSplitExclusions(params: {
     }
   }
 
-  return { bgExclude, overlayExclude, slotBackdrops, extractedTextLayers };
+  return { bgExclude, overlayExclude, hiddenTreeIds, slotBackdrops, extractedTextLayers };
 }
 
 function readPsdForTemplateExtraction(
@@ -1380,6 +1405,7 @@ function readPsdForTemplateExtraction(
 async function extractAndWritePsdTemplateAssets(params: {
   psd: Psd;
   selectedSlotLayerIds: string[];
+  hiddenLayerIds?: string[];
   customRects?: CustomSlotRect[];
   tplDir: string;
   compositeOnly: boolean;
@@ -1393,9 +1419,10 @@ async function extractAndWritePsdTemplateAssets(params: {
   docHeight: number;
   dpi: number;
 }> {
-  const { psd, selectedSlotLayerIds, customRects, tplDir, compositeOnly } = params;
+  const { psd, selectedSlotLayerIds, hiddenLayerIds, customRects, tplDir, compositeOnly } = params;
   const flat = flattenLayerTree(psd.children);
-  const selectedSet = new Set(selectedSlotLayerIds);
+  const hiddenSet = new Set(hiddenLayerIds || []);
+  const selectedSet = new Set(selectedSlotLayerIds.filter((id) => !hiddenSet.has(id)));
 
   // Determine clipped demo photo layers for each chosen slot
   const demoClippedIds = new Set<string>();
@@ -1412,12 +1439,13 @@ async function extractAndWritePsdTemplateAssets(params: {
     slotClippedMap.set(node.id, clippedPaths);
   }
 
-  const { bgExclude, overlayExclude, slotBackdrops, extractedTextLayers } =
+  const { bgExclude, overlayExclude, hiddenTreeIds, slotBackdrops, extractedTextLayers } =
     await extractPsdTextAndSplitExclusions({
       psd,
       flat,
       selectedSet,
       demoClippedIds,
+      hiddenIds: hiddenSet,
       tplDir,
       compositeOnly,
     });
@@ -1629,10 +1657,10 @@ async function extractAndWritePsdTemplateAssets(params: {
   pctx.fillStyle = '#18181b';
   pctx.fillRect(0, 0, pw, ph);
 
-  if (psd.canvas) {
+  if (psd.canvas && hiddenTreeIds.size === 0) {
     pctx.drawImage(psd.canvas as unknown as Canvas, 0, 0, pw, ph);
   } else {
-    const samplePreview = compositePsdToCanvas(psd, new Set(), 720);
+    const samplePreview = compositePsdToCanvas(psd, hiddenTreeIds, 720);
     pctx.drawImage(samplePreview, 0, 0, pw, ph);
   }
 
@@ -1692,6 +1720,7 @@ export async function importMarketPsdTemplate(
   const assets = await extractAndWritePsdTemplateAssets({
     psd,
     selectedSlotLayerIds: params.selectedSlotLayerIds,
+    hiddenLayerIds: params.hiddenLayerIds,
     tplDir,
     compositeOnly: extractedRead.compositeOnly,
   });
@@ -1719,6 +1748,7 @@ export async function importMarketPsdTemplate(
     textLayersSynced: 2,
     sourceFileSize: stat.size,
     sourceFileName: path.basename(params.sourcePsdPath),
+    hiddenLayerIds: params.hiddenLayerIds?.length ? params.hiddenLayerIds : undefined,
     slots: assets.slots,
     createdAt: new Date().toISOString(),
   };
@@ -2471,6 +2501,7 @@ export async function inspectExistingTemplatePsd(
   return {
     ...inspection,
     currentlyActiveLayerIds,
+    currentlyHiddenLayerIds: parsed.hiddenLayerIds || [],
     existingCustomRects,
   };
 }
@@ -2482,7 +2513,8 @@ export async function inspectExistingTemplatePsd(
 export async function redetectTemplateSlotsInPlace(
   templateId: string,
   overrideSelectedLayerIds?: string[],
-  customRects?: CustomSlotRect[]
+  customRects?: CustomSlotRect[],
+  overrideHiddenLayerIds?: string[]
 ): Promise<AlbumTemplate | null> {
   initAgPsdCanvas();
   const safeId = path.basename(templateId || '').trim();
@@ -2534,11 +2566,15 @@ export async function redetectTemplateSlotsInPlace(
     }
   }
 
+  const effectiveHiddenIds =
+    overrideHiddenLayerIds !== undefined ? overrideHiddenLayerIds : parsed.hiddenLayerIds || [];
+
   const extractedRead = readPsdForTemplateExtraction(psdPath, stat.size);
   let psd: Psd | null = extractedRead.psd;
   const assets = await extractAndWritePsdTemplateAssets({
     psd,
     selectedSlotLayerIds: selectedSlotIds,
+    hiddenLayerIds: effectiveHiddenIds,
     customRects: effectiveCustomRects,
     tplDir,
     compositeOnly: extractedRead.compositeOnly,
@@ -2567,12 +2603,94 @@ export async function redetectTemplateSlotsInPlace(
     overlayLayerPath: assets.overlayPath,
     textLayers: nextTextLayers,
     textLayersSynced: 2,
+    hiddenLayerIds: effectiveHiddenIds.length > 0 ? effectiveHiddenIds : undefined,
     slots: assets.slots,
   };
 
   fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
   syncTemplatesToSavedProjects(new Map([[updated.id, updated]]));
   return updated;
+}
+
+/**
+ * Hides a promo/watermark layer (like "AMMU CREATION") on the given template AND removes matching
+ * layers with the same normalized position/size (+/-2.5%) across every Market PSD in the library.
+ */
+export async function hideLayerAcrossMatchingPsds(
+  sourceTemplateId: string,
+  targetLayerId: string
+): Promise<{ updatedTemplates: AlbumTemplate[]; updatedCount: number }> {
+  const refInsp = await inspectExistingTemplatePsd(sourceTemplateId);
+  if (!refInsp) return { updatedTemplates: [], updatedCount: 0 };
+  const refLayer = refInsp.layers.find((l) => l.id === targetLayerId);
+  if (!refLayer || refLayer.width <= 4 || refLayer.height <= 4) {
+    return { updatedTemplates: [], updatedCount: 0 };
+  }
+
+  const refNx = refLayer.left / Math.max(1, refInsp.widthPx);
+  const refNy = refLayer.top / Math.max(1, refInsp.heightPx);
+  const refNw = refLayer.width / Math.max(1, refInsp.widthPx);
+  const refNh = refLayer.height / Math.max(1, refInsp.heightPx);
+  const refCleanName = refLayer.name.trim().toLowerCase();
+  const useNameMatch =
+    refCleanName.length >= 4 && !/^(layer|group|shape|background|rect)\s*\d*$/i.test(refCleanName);
+
+  const templatesDir = getTemplatesDir();
+  if (!fs.existsSync(templatesDir)) return { updatedTemplates: [], updatedCount: 0 };
+
+  const updatedTemplates: AlbumTemplate[] = [];
+  for (const entry of fs.readdirSync(templatesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const jsonPath = path.join(templatesDir, entry.name, 'template.json');
+    if (!fs.existsSync(jsonPath)) continue;
+    let parsed: AlbumTemplate;
+    try {
+      parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+    } catch {
+      continue;
+    }
+    if (parsed.source !== 'market-psd') continue;
+
+    if (parsed.id === sourceTemplateId) {
+      const nextHidden = Array.from(new Set([...(parsed.hiddenLayerIds || []), targetLayerId]));
+      const nextSlots = parsed.slots
+        .filter((s) => Array.isArray(s.layerPath) && s.layerPath.length > 0 && layerIdFromPath(s.layerPath) !== targetLayerId)
+        .map((s) => layerIdFromPath(s.layerPath));
+      const u = await redetectTemplateSlotsInPlace(parsed.id, nextSlots, undefined, nextHidden);
+      if (u) updatedTemplates.push(u);
+      continue;
+    }
+
+    const insp = await inspectExistingTemplatePsd(parsed.id);
+    if (!insp) continue;
+    const matchIds = insp.layers
+      .filter((l) => {
+        if (l.hidden || l.width <= 4 || l.height <= 4 || l.autoDetectedSlot) return false;
+        const nx = l.left / Math.max(1, insp.widthPx);
+        const ny = l.top / Math.max(1, insp.heightPx);
+        const nw = l.width / Math.max(1, insp.widthPx);
+        const nh = l.height / Math.max(1, insp.heightPx);
+        const boxMatches =
+          Math.abs(nx - refNx) <= 0.025 &&
+          Math.abs(ny - refNy) <= 0.025 &&
+          Math.abs(nw - refNw) <= 0.025 &&
+          Math.abs(nh - refNh) <= 0.025;
+        const nameMatches = useNameMatch && l.name.trim().toLowerCase() === refCleanName;
+        return boxMatches || nameMatches;
+      })
+      .map((l) => l.id);
+
+    if (matchIds.length > 0) {
+      const nextHidden = Array.from(new Set([...(parsed.hiddenLayerIds || []), ...matchIds]));
+      const activeIds = parsed.slots
+        .filter((s) => Array.isArray(s.layerPath) && s.layerPath.length > 0 && !matchIds.includes(layerIdFromPath(s.layerPath)))
+        .map((s) => layerIdFromPath(s.layerPath));
+      const u = await redetectTemplateSlotsInPlace(parsed.id, activeIds, undefined, nextHidden);
+      if (u) updatedTemplates.push(u);
+    }
+  }
+
+  return { updatedTemplates, updatedCount: updatedTemplates.length };
 }
 
 function syncTemplatesToSavedProjects(updatedById: Map<string, AlbumTemplate>): void {

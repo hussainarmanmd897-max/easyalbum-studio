@@ -21,6 +21,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   initAgPsdCanvas,
   inspectExistingTemplatePsd,
@@ -975,6 +976,149 @@ async function main() {
     `Expected green Color Overlay pixel, got rgb(${fxOvRaw.data[fxIdx]},${fxOvRaw.data[fxIdx + 1]},${fxOvRaw.data[fxIdx + 2]})`
   );
   console.log('   OK: Photoshop Color Overlay, Slot Stroke Backdrop & AlbumDL pattern verified.');
+
+  // 14. Test Watermark / Promo Card Hiding (Single + Batch Across Matching PSDs)
+  console.log('14. Testing watermark card removal across matching Market PSDs...');
+  const wmW = 720;
+  const wmH = 450;
+  const makeWmPsd = (wmLayerName: string): Psd => {
+    const bg = createCanvas(wmW, wmH);
+    bg.getContext('2d').fillStyle = '#ffffff';
+    bg.getContext('2d').fillRect(0, 0, wmW, wmH);
+
+    const slot = createCanvas(270, 340);
+    slot.getContext('2d').fillStyle = '#111827';
+    slot.getContext('2d').fillRect(0, 0, 270, 340);
+
+    const clipImg = createCanvas(270, 340);
+    clipImg.getContext('2d').fillStyle = '#2563eb';
+    clipImg.getContext('2d').fillRect(0, 0, 270, 340);
+
+    const wmCard = createCanvas(222, 296);
+    wmCard.getContext('2d').fillStyle = '#dc2626';
+    wmCard.getContext('2d').fillRect(0, 0, 222, 296);
+
+    const comp = createCanvas(wmW, wmH);
+    const cctx = comp.getContext('2d');
+    cctx.fillStyle = '#ffffff';
+    cctx.fillRect(0, 0, wmW, wmH);
+    cctx.fillStyle = '#2563eb';
+    cctx.fillRect(30, 40, 270, 340);
+    cctx.fillStyle = '#dc2626';
+    cctx.fillRect(248, 76, 222, 296);
+
+    return {
+      width: wmW,
+      height: wmH,
+      channels: 3,
+      bitsPerChannel: 8,
+      colorMode: 3,
+      canvas: comp as unknown as HTMLCanvasElement,
+      children: [
+        { name: 'Background', left: 0, top: 0, right: wmW, bottom: wmH, canvas: bg as unknown as HTMLCanvasElement },
+        { name: 'Shape 1', left: 30, top: 40, right: 300, bottom: 380, canvas: slot as unknown as HTMLCanvasElement },
+        { name: 'Sample', left: 30, top: 40, right: 300, bottom: 380, clipping: true, canvas: clipImg as unknown as HTMLCanvasElement },
+        { name: wmLayerName, left: 248, top: 76, right: 470, bottom: 372, canvas: wmCard as unknown as HTMLCanvasElement },
+      ],
+    };
+  };
+
+  const wmPsdPath1 = path.join(tmpDir, 'wm_one.psd');
+  const wmPsdPath2 = path.join(tmpDir, 'wm_two.psd');
+  fs.writeFileSync(wmPsdPath1, Buffer.from(writePsdBuffer(makeWmPsd('Layer 6'))));
+  fs.writeFileSync(wmPsdPath2, Buffer.from(writePsdBuffer(makeWmPsd('Layer 10'))));
+
+  const wmInsp1 = await inspectMarketPsd(wmPsdPath1);
+  const wmInsp2 = await inspectMarketPsd(wmPsdPath2);
+  const wmTarget1 = wmInsp1.layers.find((l) => l.name === 'Layer 6');
+  const wmTarget2 = wmInsp2.layers.find((l) => l.name === 'Layer 10');
+  assert(wmTarget1 && wmTarget2, 'Expected watermark layers in test PSDs');
+
+  const wmTpl1 = await importMarketPsdTemplate({
+    sourcePsdPath: wmPsdPath1,
+    name: 'WM Sheet 028',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: wmInsp1.detectedSlotLayerIds,
+  });
+  const wmTpl2 = await importMarketPsdTemplate({
+    sourcePsdPath: wmPsdPath2,
+    name: 'WM Sheet 029',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: wmInsp2.detectedSlotLayerIds,
+  });
+
+  // Confirm watermark card initially exists in overlay
+  const beforeOv = await sharp(wmTpl1.overlayLayerPath!).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const wmSampleIdx = (Math.floor(beforeOv.info.height * 0.5) * beforeOv.info.width + Math.floor(beforeOv.info.width * 0.5)) * 4;
+  assert(beforeOv.data[wmSampleIdx + 3] > 200, 'Expected watermark overlay opaque before hiding');
+
+  const batchHideRes = await hideLayerAcrossMatchingPsds(wmTpl1.id, wmTarget1.id);
+  assert(batchHideRes.updatedCount >= 2, `Expected at least 2 templates updated, got ${batchHideRes.updatedCount}`);
+  const updIds = new Set(batchHideRes.updatedTemplates.map((t) => t.id));
+  assert(updIds.has(wmTpl1.id) && updIds.has(wmTpl2.id), 'Both matching PSDs must be updated by bounds match');
+
+  const afterOv1 = await sharp(wmTpl1.overlayLayerPath!).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const afterOv2 = await sharp(wmTpl2.overlayLayerPath!).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const idx1 = (Math.floor(afterOv1.info.height * 0.5) * afterOv1.info.width + Math.floor(afterOv1.info.width * 0.5)) * 4;
+  const idx2 = (Math.floor(afterOv2.info.height * 0.5) * afterOv2.info.width + Math.floor(afterOv2.info.width * 0.5)) * 4;
+  assert(afterOv1.data[idx1 + 3] < 20, 'Watermark center must be transparent in template 1 overlay after hiding');
+  assert(afterOv2.data[idx2 + 3] < 20, 'Watermark center must be transparent in template 2 overlay after batch hiding');
+
+  const postInsp1 = await inspectExistingTemplatePsd(wmTpl1.id);
+  const postInsp2 = await inspectExistingTemplatePsd(wmTpl2.id);
+  assert(postInsp1?.currentlyHiddenLayerIds?.includes(wmTarget1.id), 'Template 1 inspection must record hidden layer ID');
+  assert(postInsp2?.currentlyHiddenLayerIds?.includes(wmTarget2.id), 'Template 2 inspection must record hidden layer ID');
+
+  // Verify layered PSD export skips hidden watermark layer
+  const wmOutDir = path.join(tmpDir, 'wm-export');
+  const wmUpdated1 = batchHideRes.updatedTemplates.find((t) => t.id === wmTpl1.id)!;
+  const wmSheets = autoGenerateSheets({
+    photos: [photos[0]],
+    templates: [wmUpdated1],
+    occasion: 'Wedding',
+    startingSheetNumber: 1,
+  });
+  const wmProject: AlbumProject = {
+    id: 'wm-proj',
+    name: 'WM Test Album',
+    clientName: 'WM Couple',
+    occasion: 'Wedding',
+    sizePreset: ALBUM_SIZE_PRESETS[0],
+    photos: [photos[0]],
+    sheets: wmSheets,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const wmResults = await batchExportSheets(
+    {
+      project: wmProject,
+      sheetIds: wmSheets.map((s) => s.id),
+      outputDir: wmOutDir,
+      exportJpeg: true,
+      exportPsd: true,
+      jpegQuality: 90,
+      exportDpi: 150,
+    },
+    new Map<string, AlbumTemplate>([[wmUpdated1.id, wmUpdated1]])
+  );
+  const wmExportedPsd = wmResults[0]?.psdPath;
+  assert(wmExportedPsd && fs.existsSync(wmExportedPsd), 'Expected layered PSD export for watermark test');
+  const parsedWmOutPsd = readPsd(fs.readFileSync(wmExportedPsd), {
+    skipCompositeImageData: true,
+    skipLayerImageData: true,
+  });
+  assert(
+    !(parsedWmOutPsd.children || []).some((c) => c.name === 'Layer 6'),
+    'Exported layered PSD must skip hidden watermark Layer 6'
+  );
+
+  // Clean up Step 13 + 14 temp templates from user data templates dir so local catalog stays clean
+  await deleteTemplateById(fxImported.id);
+  await deleteTemplateById(wmTpl1.id);
+  await deleteTemplateById(wmTpl2.id);
+  console.log('   OK: Single & batch watermark removal + clean layered PSD export verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

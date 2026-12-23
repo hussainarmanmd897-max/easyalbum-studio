@@ -2,7 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Crosshair,
+  Eye,
+  EyeOff,
   Layers,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -17,6 +20,10 @@ interface PsdLayerPreviewPickerProps {
   inspection: ParsedPsdInspection;
   selectedLayerIds: Set<string>;
   onToggleLayer: (id: string) => void;
+  hiddenLayerIds?: Set<string>;
+  onToggleHideLayer?: (id: string) => void;
+  onHideAcrossAll?: (id: string) => void;
+  busyHideAll?: boolean;
   customRects?: CustomSlotRect[];
   onRemoveCustomRect?: (idx: number) => void;
   drawMode?: boolean;
@@ -29,6 +36,10 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
   inspection,
   selectedLayerIds,
   onToggleLayer,
+  hiddenLayerIds = new Set<string>(),
+  onToggleHideLayer,
+  onHideAcrossAll,
+  busyHideAll = false,
   customRects = [],
   onRemoveCustomRect,
   drawMode = false,
@@ -209,6 +220,40 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
               </div>
             ))}
 
+          {/* Hidden / Watermark-Removed PSD Layers */}
+          {inspection.layers
+            .filter((l) => hiddenLayerIds.has(l.id))
+            .map((l) => (
+              <div
+                key={`hidden-${l.id}`}
+                style={{
+                  left: `${(l.left / inspection.widthPx) * 100}%`,
+                  top: `${(l.top / inspection.heightPx) * 100}%`,
+                  width: `${(l.width / inspection.widthPx) * 100}%`,
+                  height: `${(l.height / inspection.heightPx) * 100}%`,
+                }}
+                className="pointer-events-none absolute flex items-center justify-center border-2 border-dashed border-red-400 bg-red-500/20"
+              >
+                <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
+                  Hidden
+                </span>
+                {!drawMode && onToggleHideLayer && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleHideLayer(l.id);
+                    }}
+                    title={`Restore layer "${l.name}"`}
+                    className="pointer-events-auto absolute right-1 top-1 rounded bg-black/80 p-0.5 text-red-200 opacity-90 hover:bg-zinc-700 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+
           {/* Custom Soft-Feathered Cover Frames */}
           {customRects.map((cr, idx) => (
             <div
@@ -285,7 +330,7 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
           <span>
             {drawMode
               ? 'Drag across the baked photo area to add a soft-feathered frame.'
-              : 'Tip: Click directly on any photo, diamond, or circle above to pick its layer in 1 click.'}
+              : 'Tip: Click directly on any photo, frame, or watermark card (like studio branding) above to select or hide it.'}
           </span>
         </div>
       </div>
@@ -295,7 +340,7 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
         <div className="rounded-xl border border-sky-500/40 bg-sky-950/20 p-3">
           <div className="mb-2 flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-sky-200">
-              Layers under clicked spot ({layersAtClickedPoint.length}) — click one to add/remove frame:
+              Layers under clicked spot ({layersAtClickedPoint.length}) — click to toggle frame or hide watermark:
             </span>
             <button
               type="button"
@@ -318,54 +363,104 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
             <div className="flex flex-wrap gap-2">
               {layersAtClickedPoint.slice(0, 8).map((l) => {
                 const selected = selectedLayerIds.has(l.id);
+                const isHidden = hiddenLayerIds.has(l.id);
                 const wPct = Math.round((l.width / Math.max(1, inspection.widthPx)) * 100);
                 const hPct = Math.round((l.height / Math.max(1, inspection.heightPx)) * 100);
                 return (
-                  <button
+                  <div
                     key={l.id}
-                    type="button"
                     onMouseEnter={() => setHoveredLayerId(l.id)}
                     onMouseLeave={() => setHoveredLayerId(null)}
-                    onClick={() => onToggleLayer(l.id)}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
-                      selected
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-100'
-                        : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400'
+                    className={`flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition ${
+                      isHidden
+                        ? 'border-red-400/70 bg-red-500/15 text-red-100'
+                        : selected
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-sky-400'
                     }`}
                   >
-                    {selected ? (
-                      <CheckSquare className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                    ) : (
-                      <Square className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                    )}
-                    {l.thumbnailDataUrl && (
-                      <img
-                        src={l.thumbnailDataUrl}
-                        alt=""
-                        className="h-7 w-7 shrink-0 rounded border border-zinc-700 bg-zinc-950 object-contain"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <div className="max-w-36 truncate font-medium">
-                        {l.clipping ? `↳ ${l.name}` : l.name}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-400">
-                        <span>
-                          {wPct}%×{hPct}%
-                        </span>
-                        {l.hasClippedAbove && (
-                          <span className="rounded bg-emerald-500/20 px-1 text-emerald-300">
-                            Frame
+                    <button
+                      type="button"
+                      onClick={() => onToggleLayer(l.id)}
+                      className="flex items-center gap-2 text-left"
+                      title="Use this layer as a fillable photo slot"
+                    >
+                      {selected ? (
+                        <CheckSquare className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                      )}
+                      {l.thumbnailDataUrl && (
+                        <img
+                          src={l.thumbnailDataUrl}
+                          alt=""
+                          className="h-7 w-7 shrink-0 rounded border border-zinc-700 bg-zinc-950 object-contain"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="max-w-36 truncate font-medium">
+                          {l.clipping ? `↳ ${l.name}` : l.name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-400">
+                          <span>
+                            {wPct}%×{hPct}%
                           </span>
-                        )}
-                        {l.isPhotographic && (
-                          <span className="rounded bg-amber-500/20 px-1 text-amber-300">
-                            Photo
-                          </span>
-                        )}
+                          {l.hasClippedAbove && (
+                            <span className="rounded bg-emerald-500/20 px-1 text-emerald-300">
+                              Frame
+                            </span>
+                          )}
+                          {l.isPhotographic && (
+                            <span className="rounded bg-amber-500/20 px-1 text-amber-300">
+                              Photo
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+
+                    {onToggleHideLayer && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleHideLayer(l.id)}
+                        title={
+                          isHidden
+                            ? 'Show this layer again'
+                            : 'Hide / remove this watermark or overlay card from PSD'
+                        }
+                        className={`flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold transition ${
+                          isHidden
+                            ? 'border-red-400 bg-red-600 text-white hover:bg-red-500'
+                            : 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:border-red-400 hover:text-red-200'
+                        }`}
+                      >
+                        {isHidden ? (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            Restore
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3 w-3" />
+                            Hide
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {onHideAcrossAll && !selected && (
+                      <button
+                        type="button"
+                        disabled={busyHideAll}
+                        onClick={() => onHideAcrossAll(l.id)}
+                        title="Remove this promo/watermark card at the same spot across all imported PSD templates"
+                        className="flex items-center gap-1 rounded border border-red-500/40 bg-red-500/15 px-2 py-1 text-[10px] font-semibold text-red-200 transition hover:bg-red-500/30 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {busyHideAll ? 'Removing...' : 'Remove From All PSDs'}
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -392,68 +487,95 @@ export const PsdLayerPreviewPicker: React.FC<PsdLayerPreviewPickerProps> = ({
           <div className="max-h-56 divide-y divide-zinc-800/70 overflow-y-auto">
             {filteredListLayers.map((layer) => {
               const checked = selectedLayerIds.has(layer.id);
+              const isHidden = hiddenLayerIds.has(layer.id);
               const disabled = layer.width <= 4 || layer.height <= 4;
               const wPct = Math.round((layer.width / Math.max(1, inspection.widthPx)) * 100);
               const hPct = Math.round((layer.height / Math.max(1, inspection.heightPx)) * 100);
               return (
-                <button
+                <div
                   key={layer.id}
-                  type="button"
-                  disabled={disabled}
                   onMouseEnter={() => setHoveredLayerId(layer.id)}
                   onMouseLeave={() => setHoveredLayerId(null)}
-                  onClick={() => onToggleLayer(layer.id)}
                   style={{ paddingLeft: `${12 + layer.depth * 14}px` }}
-                  className={`flex w-full items-center gap-2.5 py-1.5 pr-3 text-left text-xs transition ${
-                    checked
-                      ? 'bg-amber-500/15 text-amber-100'
-                      : 'text-zinc-300 hover:bg-zinc-900'
-                  } ${disabled ? 'cursor-not-allowed opacity-45' : ''}`}
+                  className={`flex w-full items-center gap-2 py-1.5 pr-3 text-left text-xs transition ${
+                    isHidden
+                      ? 'bg-red-500/10 text-red-200'
+                      : checked
+                        ? 'bg-amber-500/15 text-amber-100'
+                        : 'text-zinc-300 hover:bg-zinc-900'
+                  } ${disabled ? 'opacity-45' : ''}`}
                 >
-                  {checked ? (
-                    <CheckSquare className="h-4 w-4 shrink-0 text-amber-400" />
-                  ) : (
-                    <Square className="h-4 w-4 shrink-0 text-zinc-600" />
-                  )}
-                  {layer.thumbnailDataUrl && (
-                    <img
-                      src={layer.thumbnailDataUrl}
-                      alt=""
-                      className="h-7 w-7 shrink-0 rounded border border-zinc-700 bg-zinc-900 object-contain"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">
-                      {layer.clipping ? `↳ ${layer.name}` : layer.name}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onToggleLayer(layer.id)}
+                    className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${
+                      disabled ? 'cursor-not-allowed' : ''
+                    }`}
+                  >
+                    {checked ? (
+                      <CheckSquare className="h-4 w-4 shrink-0 text-amber-400" />
+                    ) : (
+                      <Square className="h-4 w-4 shrink-0 text-zinc-600" />
+                    )}
+                    {layer.thumbnailDataUrl && (
+                      <img
+                        src={layer.thumbnailDataUrl}
+                        alt=""
+                        className="h-7 w-7 shrink-0 rounded border border-zinc-700 bg-zinc-900 object-contain"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">
+                        {layer.clipping ? `↳ ${layer.name}` : layer.name}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 text-[10px] text-zinc-500">
+                        <span>
+                          {layer.width}×{layer.height}px ({wPct}%×{hPct}%)
+                        </span>
+                        {layer.isGroup && (
+                          <span className="rounded bg-zinc-800 px-1 text-zinc-300">Group</span>
+                        )}
+                        {(layer.hidden || isHidden) && (
+                          <span className="rounded bg-red-500/15 px-1 text-red-300">Hidden</span>
+                        )}
+                        {layer.hasClippedAbove && (
+                          <span className="rounded bg-emerald-500/20 px-1 text-emerald-300">
+                            Photo Frame
+                          </span>
+                        )}
+                        {layer.isPhotographic && (
+                          <span className="rounded bg-amber-500/15 px-1 text-amber-300">
+                            Photo Pixels
+                          </span>
+                        )}
+                        {layer.isDemoClippedPhoto && (
+                          <span className="rounded bg-sky-500/15 px-1 text-sky-300">
+                            Sample Photo
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 text-[10px] text-zinc-500">
-                      <span>
-                        {layer.width}×{layer.height}px ({wPct}%×{hPct}%)
-                      </span>
-                      {layer.isGroup && (
-                        <span className="rounded bg-zinc-800 px-1 text-zinc-300">Group</span>
-                      )}
-                      {layer.hidden && (
-                        <span className="rounded bg-red-500/15 px-1 text-red-300">Hidden</span>
-                      )}
-                      {layer.hasClippedAbove && (
-                        <span className="rounded bg-emerald-500/20 px-1 text-emerald-300">
-                          Photo Frame
-                        </span>
-                      )}
-                      {layer.isPhotographic && (
-                        <span className="rounded bg-amber-500/15 px-1 text-amber-300">
-                          Photo Pixels
-                        </span>
-                      )}
-                      {layer.isDemoClippedPhoto && (
-                        <span className="rounded bg-sky-500/15 px-1 text-sky-300">
-                          Sample Photo
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  {onToggleHideLayer && !disabled && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleHideLayer(layer.id)}
+                      title={
+                        isHidden
+                          ? 'Restore layer in PSD'
+                          : 'Hide watermark / promo layer in PSD'
+                      }
+                      className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                        isHidden
+                          ? 'border-red-400 bg-red-600 text-white hover:bg-red-500'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-red-400 hover:text-red-200'
+                      }`}
+                    >
+                      {isHidden ? 'Hidden' : 'Hide'}
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

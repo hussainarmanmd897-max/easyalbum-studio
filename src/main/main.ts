@@ -50,6 +50,7 @@ import {
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
+  hideLayerAcrossMatchingPsds,
   importMarketPsdTemplate,
   ImportMarketPsdParams,
   inspectExistingTemplatePsd,
@@ -115,7 +116,7 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   ensureAppDirs();
-  ensureBuiltinTemplates().catch(() => {});
+  ensureBuiltinTemplates().catch(() => { });
 
   // Serve local photos, thumbnails, and template PNGs safely to renderer
   protocol.handle('media', (request) => {
@@ -230,8 +231,26 @@ ipcMain.handle(
 
 ipcMain.handle(
   'templates:redetectSlots',
-  (_e, templateId: string, overrideSelectedLayerIds?: string[], customRects?: import('../shared/types').CustomSlotRect[]) => {
-    return redetectTemplateSlotsInPlace(templateId, overrideSelectedLayerIds, customRects);
+  (
+    _e,
+    templateId: string,
+    overrideSelectedLayerIds?: string[],
+    customRects?: import('../shared/types').CustomSlotRect[],
+    overrideHiddenLayerIds?: string[]
+  ) => {
+    return redetectTemplateSlotsInPlace(
+      templateId,
+      overrideSelectedLayerIds,
+      customRects,
+      overrideHiddenLayerIds
+    );
+  }
+);
+
+ipcMain.handle(
+  'templates:hideWatermarkBatch',
+  (_e, templateId: string, layerId: string) => {
+    return hideLayerAcrossMatchingPsds(templateId, layerId);
   }
 );
 
@@ -259,7 +278,7 @@ ipcMain.handle('auth:status', () => {
 ipcMain.handle('auth:setupAdmin', (_e, password: string) => setupInitialAdminPassword(password));
 ipcMain.handle('auth:login', () => ({ ok: true, role: 'admin', userName: 'Desktop Studio Owner' }));
 ipcMain.handle('auth:requestAccess', () => ({ ok: true }));
-ipcMain.handle('auth:logout', () => {});
+ipcMain.handle('auth:logout', () => { });
 ipcMain.handle('auth:listUsers', () => listAccessUsers());
 ipcMain.handle('auth:createUser', (_e, params: { name: string; password: string; note?: string }) => {
   const r = createApprovedMember(params);
@@ -381,3 +400,4 @@ ipcMain.handle(
     return saveActivePhotoshopDocumentAsJpegAndPsd(params);
   }
 );
+9

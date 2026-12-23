@@ -51,8 +51,13 @@ export interface DesktopApi {
   redetectTemplateSlots: (
     templateId: string,
     overrideSelectedLayerIds?: string[],
-    customRects?: CustomSlotRect[]
+    customRects?: CustomSlotRect[],
+    overrideHiddenLayerIds?: string[]
   ) => Promise<AlbumTemplate | null>;
+  hideWatermarkAcrossMatchingPsds: (
+    templateId: string,
+    layerId: string
+  ) => Promise<{ updatedTemplates: AlbumTemplate[]; updatedCount: number }>;
   onPsdImportProgress: (cb: (ev: BatchPsdImportProgress) => void) => () => void;
   listFonts: () => Promise<CustomFontItem[]>;
   installFonts: (filePaths: string[]) => Promise<CustomFontItem[]>;
@@ -118,8 +123,16 @@ const api: DesktopApi = {
     ipcRenderer.invoke('templates:importMarketPsdFolder', folderPath, defaultOccasion),
   deleteTemplate: (templateId) => ipcRenderer.invoke('templates:delete', templateId),
   updateTemplateMeta: (params) => ipcRenderer.invoke('templates:updateMeta', params),
-  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects) =>
-    ipcRenderer.invoke('templates:redetectSlots', templateId, overrideSelectedLayerIds, customRects),
+  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects, overrideHiddenLayerIds) =>
+    ipcRenderer.invoke(
+      'templates:redetectSlots',
+      templateId,
+      overrideSelectedLayerIds,
+      customRects,
+      overrideHiddenLayerIds
+    ),
+  hideWatermarkAcrossMatchingPsds: (templateId, layerId) =>
+    ipcRenderer.invoke('templates:hideWatermarkBatch', templateId, layerId),
   onPsdImportProgress: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
     ipcRenderer.on('templates:importProgress', listener);

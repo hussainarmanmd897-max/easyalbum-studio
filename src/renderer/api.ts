@@ -295,10 +295,20 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify(params),
     }),
-  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects) =>
+  redetectTemplateSlots: (templateId, overrideSelectedLayerIds, customRects, overrideHiddenLayerIds) =>
     apiFetch('/api/templates/redetect-slots', {
       method: 'POST',
-      body: JSON.stringify({ templateId, overrideSelectedLayerIds, customRects }),
+      body: JSON.stringify({
+        templateId,
+        overrideSelectedLayerIds,
+        customRects,
+        overrideHiddenLayerIds,
+      }),
+    }),
+  hideWatermarkAcrossMatchingPsds: (templateId, layerId) =>
+    apiFetch('/api/templates/hide-watermark-batch', {
+      method: 'POST',
+      body: JSON.stringify({ templateId, layerId }),
     }),
   listFonts: () => apiFetch('/api/fonts'),
   installFonts: (filePaths) =>

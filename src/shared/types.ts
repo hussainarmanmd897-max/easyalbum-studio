@@ -98,6 +98,8 @@ export interface AlbumTemplate {
   /** Original source PSD size & filename (for duplicate-free batch folder scanning even after rename) */
   sourceFileSize?: number;
   sourceFileName?: string;
+  /** Optional PSD layer IDs hidden/removed by the user (e.g., pack watermarks / promo cards) */
+  hiddenLayerIds?: string[];
   slots: TemplateSlot[];
   createdAt: string;
 }
@@ -135,6 +137,7 @@ export interface ParsedPsdInspection {
   layers: ParsedPsdLayerInfo[];
   detectedSlotLayerIds: string[];
   currentlyActiveLayerIds?: string[];
+  currentlyHiddenLayerIds?: string[];
   existingCustomRects?: CustomSlotRect[];
 }
 

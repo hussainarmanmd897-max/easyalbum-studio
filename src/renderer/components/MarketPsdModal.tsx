@@ -48,6 +48,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
 
   const [inspection, setInspection] = useState<ParsedPsdInspection | null>(null);
   const [selectedSlotIds, setSelectedSlotIds] = useState<Set<string>>(new Set());
+  const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
   const [templateName, setTemplateName] = useState('');
   const [occasion, setOccasion] = useState<string>('Wedding');
   const [newCategoryDraft, setNewCategoryDraft] = useState('');
@@ -81,6 +82,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
   const applyInspectionToReview = (info: ParsedPsdInspection) => {
     setInspection(info);
     setSelectedSlotIds(new Set(info.detectedSlotLayerIds));
+    setHiddenLayerIds(new Set(info.currentlyHiddenLayerIds || []));
     setTemplateName(info.fileName.replace(/\.(psd|psb)$/i, ''));
     setSizePresetId(info.suggestedSizePresetId);
     // Only open advanced layer picker automatically if auto-detection found 0 frames
@@ -221,6 +223,30 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
       else next.add(layerId);
       return next;
     });
+    setHiddenLayerIds((prev) => {
+      if (!prev.has(layerId)) return prev;
+      const next = new Set(prev);
+      next.delete(layerId);
+      return next;
+    });
+  };
+
+  const toggleHideLayer = (layerId: string) => {
+    setHiddenLayerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(layerId)) {
+        next.delete(layerId);
+      } else {
+        next.add(layerId);
+        setSelectedSlotIds((slotPrev) => {
+          if (!slotPrev.has(layerId)) return slotPrev;
+          const slotNext = new Set(slotPrev);
+          slotNext.delete(layerId);
+          return slotNext;
+        });
+      }
+      return next;
+    });
   };
 
   const handleSaveTemplate = async (applyNow = true) => {
@@ -241,6 +267,7 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
         categoryLabel,
         sizePresetId,
         selectedSlotLayerIds: Array.from(selectedSlotIds),
+        hiddenLayerIds: Array.from(hiddenLayerIds),
       });
       onImported(tpl, applyNow);
       setInspection(null);
@@ -438,6 +465,8 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                 inspection={inspection}
                 selectedLayerIds={selectedSlotIds}
                 onToggleLayer={toggleSlot}
+                hiddenLayerIds={hiddenLayerIds}
+                onToggleHideLayer={toggleHideLayer}
                 showFullList={showAdvancedLayers}
               />
 

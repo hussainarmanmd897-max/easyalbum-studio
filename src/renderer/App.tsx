@@ -1031,44 +1031,72 @@ export default function App() {
     [notify]
   );
 
+  const syncProjectWithTemplates = useCallback(
+    async (updatedList: AlbumTemplate[]) => {
+      const updatedMap = new Map(updatedList.map((t) => [t.id, t]));
+      setTemplates((prev) => prev.map((x) => updatedMap.get(x.id) || x));
+      const proj = activeProjectRef.current;
+      if (proj && proj.sheets.some((s) => updatedMap.has(s.templateId))) {
+        const nextSheets = proj.sheets.map((s) => {
+          const updated = updatedMap.get(s.templateId);
+          if (!updated) return s;
+          const merged = createEmptyPlacements(updated);
+          for (const slot of updated.slots) {
+            if (s.placements[slot.id]) {
+              merged[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+            }
+          }
+          return { ...s, placements: merged };
+        });
+        await persistProject({ ...proj, sheets: nextSheets });
+      }
+    },
+    [persistProject]
+  );
+
   const handleRedetectTemplateSlots = useCallback(
     async (
       tpl: AlbumTemplate,
       overrideLayerIds?: string[],
-      customRects?: CustomSlotRect[]
+      customRects?: CustomSlotRect[],
+      overrideHiddenLayerIds?: string[]
     ) => {
       try {
         const updated = await albumApi.redetectTemplateSlots(
           tpl.id,
           overrideLayerIds,
-          customRects
+          customRects,
+          overrideHiddenLayerIds
         );
         if (!updated) {
           notify('Could not find original PSD file to re-scan.');
           return;
         }
         bumpMediaCache();
-        setTemplates((prev) => prev.map((x) => (x.id === tpl.id ? updated : x)));
-        const proj = activeProjectRef.current;
-        if (proj && proj.sheets.some((s) => s.templateId === tpl.id)) {
-          const nextSheets = proj.sheets.map((s) => {
-            if (s.templateId !== tpl.id) return s;
-            const merged = createEmptyPlacements(updated);
-            for (const slot of updated.slots) {
-              if (s.placements[slot.id]) {
-                merged[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
-              }
-            }
-            return { ...s, placements: merged };
-          });
-          await persistProject({ ...proj, sheets: nextSheets });
-        }
+        await syncProjectWithTemplates([updated]);
         notify(`Updated "${updated.name}" — ${updated.slots.length} photo frame(s) ready!`);
       } catch (err) {
         notify(`Slot re-scan failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [persistProject, notify]
+    [syncProjectWithTemplates, notify]
+  );
+
+  const handleHideWatermarkAcrossAll = useCallback(
+    async (tpl: AlbumTemplate, layerId: string) => {
+      try {
+        const res = await albumApi.hideWatermarkAcrossMatchingPsds(tpl.id, layerId);
+        bumpMediaCache();
+        if (res.updatedTemplates.length > 0) {
+          await syncProjectWithTemplates(res.updatedTemplates);
+        }
+        notify(`Removed watermark card from ${res.updatedCount} PSD template(s).`);
+      } catch (err) {
+        notify(`Watermark removal failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      }
+    },
+    [syncProjectWithTemplates, notify]
   );
 
   const handleRedetectAllMarketPsds = useCallback(async () => {
@@ -2478,6 +2506,7 @@ export default function App() {
         template={fixingSlotTemplate}
         onClose={() => setFixingSlotTemplate(null)}
         onSaveSlots={handleRedetectTemplateSlots}
+        onHideWatermarkAcrossAll={handleHideWatermarkAcrossAll}
       />
 
       <SlotPhotoPickerModal
