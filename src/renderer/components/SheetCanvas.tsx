@@ -11,6 +11,7 @@ import {
   Hand,
   ImagePlus,
   Layers,
+  Lock,
   Maximize2,
   Move,
   Pipette,
@@ -19,6 +20,7 @@ import {
   Sparkles,
   Trash2,
   Type,
+  Unlock,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -193,6 +195,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const maskAlphaCacheRef = useRef<Map<string, { w: number; h: number; alpha: Uint8Array }>>(new Map());
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [sheetZoom, setSheetZoom] = useState<number>(1);
+  const [sheetZoomLocked, setSheetZoomLocked] = useState<boolean>(false);
   const [handPanMode, setHandPanMode] = useState<boolean>(false);
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
@@ -802,12 +805,30 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
       ref={containerRef}
       className="relative h-full w-full overflow-hidden bg-zinc-950/95"
     >
-      {/* Top-Right Sheet Workspace Zoom Bar (zoom into small frames, diamonds, text & PSD components) */}
+      {/* Top-Right Sheet Workspace Zoom Bar (with Sheet Zoom Lock so photo & sheet zoom never fight) */}
       <div className="absolute right-3 top-2.5 z-30 flex items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-xl backdrop-blur-md">
         <button
           type="button"
+          onClick={() => setSheetZoomLocked((v) => !v)}
+          className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+            sheetZoomLocked
+              ? 'bg-amber-500 text-zinc-950'
+              : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+          }`}
+          title={
+            sheetZoomLocked
+              ? 'Sheet zoom locked — click to unlock sheet zoom'
+              : 'Lock current sheet zoom so zooming/scrolling photos never shifts the sheet'
+          }
+        >
+          {sheetZoomLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+          {sheetZoomLocked ? 'Locked' : 'Lock'}
+        </button>
+        <button
+          type="button"
+          disabled={sheetZoomLocked}
           onClick={() => setSheetZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300"
+          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
           title="Zoom out sheet"
         >
           <ZoomOut className="h-3.5 w-3.5" />
@@ -817,8 +838,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         </span>
         <button
           type="button"
+          disabled={sheetZoomLocked}
           onClick={() => setSheetZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300"
+          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
           title="Zoom in sheet (or Ctrl + Mouse Wheel)"
         >
           <ZoomIn className="h-3.5 w-3.5" />
@@ -827,11 +849,12 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           <button
             key={preset}
             type="button"
+            disabled={sheetZoomLocked}
             onClick={() => {
               setSheetZoom(preset);
               if (preset === 1) setHandPanMode(false);
             }}
-            className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition sm:inline ${
+            className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 sm:inline ${
               Math.abs(sheetZoom - preset) < 0.05
                 ? 'bg-amber-500 text-zinc-950'
                 : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
@@ -862,6 +885,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         onWheel={(e) => {
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
+            if (sheetZoomLocked) return;
             const delta = e.deltaY < 0 ? 0.15 : -0.15;
             setSheetZoom((z) => Math.max(0.5, Math.min(3, Number((z + delta).toFixed(2)))));
           }
@@ -1147,8 +1171,13 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onWheel={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    // Ctrl+Wheel / Pinch belongs strictly to sheet zoom, never photo zoom
+                    return;
+                  }
                   if (!placement?.photoId) return;
                   e.preventDefault();
+                  e.stopPropagation();
                   const delta = e.deltaY < 0 ? 0.08 : -0.08;
                   const nextZoom = Math.max(0.2, Math.min(4, (placement.zoom || 1) + delta));
                   onUpdatePlacement(slot.id, { zoom: Number(nextZoom.toFixed(2)) });
