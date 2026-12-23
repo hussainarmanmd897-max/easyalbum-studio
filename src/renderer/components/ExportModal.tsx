@@ -22,6 +22,7 @@ interface ExportModalProps {
   isOpen: boolean;
   project: AlbumProject;
   activeSheetId: string | null;
+  onBeforeExport?: () => Promise<AlbumProject | void>;
   onClose: () => void;
 }
 
@@ -29,6 +30,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   project,
   activeSheetId,
+  onBeforeExport,
   onClose,
 }) => {
   const [scope, setScope] = useState<'all' | 'current'>('all');
@@ -43,6 +45,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
   const [results, setResults] = useState<ExportResultItem[] | null>(null);
+  const [exportStamp, setExportStamp] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -96,8 +99,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setResults(null);
 
     try {
+      const freshProj = (await onBeforeExport?.()) || project;
       const res = await albumApi.batchExport({
-        project,
+        project: freshProj,
         sheetIds,
         outputDir,
         exportJpeg,
@@ -108,6 +112,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         exportProofPdf,
         createZipBundle,
       });
+      setExportStamp(Date.now());
       setResults(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Export failed.');
@@ -371,7 +376,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     {zipPath && (
                       <a
-                        href={`/api/download?path=${encodeURIComponent(zipPath)}`}
+                        href={`/api/download?path=${encodeURIComponent(zipPath)}&v=${exportStamp}`}
                         download
                         className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400"
                       >
@@ -381,7 +386,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     )}
                     {proofPdfPath && (
                       <a
-                        href={`/api/download?path=${encodeURIComponent(proofPdfPath)}`}
+                        href={`/api/download?path=${encodeURIComponent(proofPdfPath)}&v=${exportStamp}`}
                         download
                         className="inline-flex items-center gap-1.5 rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-400"
                       >
@@ -398,7 +403,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       <React.Fragment key={r.sheetId}>
                         {r.jpegPath && (
                           <a
-                            href={`/api/download?path=${encodeURIComponent(r.jpegPath)}`}
+                            href={`/api/download?path=${encodeURIComponent(r.jpegPath)}&v=${exportStamp}`}
                             download
                             className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-1 text-[10px] font-bold text-zinc-950 hover:bg-emerald-400"
                           >
@@ -407,7 +412,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         )}
                         {r.psdPath && (
                           <a
-                            href={`/api/download?path=${encodeURIComponent(r.psdPath)}`}
+                            href={`/api/download?path=${encodeURIComponent(r.psdPath)}&v=${exportStamp}`}
                             download
                             className="inline-flex items-center gap-1 rounded bg-sky-500 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-sky-400"
                           >

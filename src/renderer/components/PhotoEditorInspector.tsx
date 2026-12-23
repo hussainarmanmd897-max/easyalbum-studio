@@ -22,8 +22,14 @@ import {
   Trash2,
   Type,
   Unlock,
+  Wand2,
 } from 'lucide-react';
 import { DEFAULT_ADJUSTMENTS } from '../../shared/presets';
+import {
+  computeIphoneAutoAdjustments,
+  IPHONE_PRESET_CARDS,
+  WEDDING_PRESET_CARDS,
+} from '../../shared/photoEnhance';
 import { resolveEffectiveSlots } from '../../shared/sheetLayout';
 import {
   AlbumSheet,
@@ -162,18 +168,6 @@ interface PhotoEditorInspectorProps {
   className?: string;
 }
 
-const PRESET_CARDS: Array<{ id: ColorPreset; label: string }> = [
-  { id: 'none', label: 'Natural' },
-  { id: 'cinematic-gold', label: 'Cinematic Gold' },
-  { id: 'royal-warm', label: 'Royal Warm' },
-  { id: 'pastel-airy', label: 'Pastel Airy' },
-  { id: 'moody', label: 'Moody' },
-  { id: 'matte-film', label: 'Matte Film' },
-  { id: 'bw', label: 'Classic B&W' },
-  { id: 'sepia', label: 'Sepia' },
-  { id: 'vivid', label: 'Vivid' },
-];
-
 const BADGE_PRESETS = [
   'Shubh Vivah',
   'Haldi Ceremony',
@@ -250,6 +244,43 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
     onUpdatePlacement(selectedSlotId, {
       adjustments: { ...adj, ...patch },
     });
+  };
+
+  const [autoBusy, setAutoBusy] = useState(false);
+
+  const handleIphoneAutoEnhance = () => {
+    if (!selectedSlotId || !selectedPhoto) return;
+    setAutoBusy(true);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const scale = Math.min(220 / Math.max(1, img.naturalWidth || 220), 1);
+        const w = Math.max(16, Math.round((img.naturalWidth || 220) * scale));
+        const h = Math.max(16, Math.round((img.naturalHeight || 220) * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const data = ctx.getImageData(0, 0, w, h).data;
+          const autoPatch = computeIphoneAutoAdjustments(data);
+          setAdj(autoPatch);
+        } else {
+          setAdj({ autoColor: true, brightness: 8, contrast: 12, shadows: 14, vibrance: 16, sharpness: 15 });
+        }
+      } catch {
+        setAdj({ autoColor: true, brightness: 8, contrast: 12, shadows: 14, vibrance: 16, sharpness: 15 });
+      } finally {
+        setAutoBusy(false);
+      }
+    };
+    img.onerror = () => {
+      setAdj({ autoColor: true, brightness: 8, contrast: 12, shadows: 14, vibrance: 16, sharpness: 15 });
+      setAutoBusy(false);
+    };
+    img.src = mediaUrl(selectedPhoto.previewPath || selectedPhoto.filePath, selectedPhoto.previewPath ? undefined : 480);
   };
 
   return (
@@ -385,10 +416,20 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </button>
                 </div>
 
-                {/* AI Auto + Skin Smooth */}
+                {/* iPhone-Style 1-Click Auto Enhance + Skin Retouch */}
                 <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-2.5">
-                  <label className="flex cursor-pointer items-center justify-between">
-                    <span className="font-semibold text-sky-300">AI Auto Color &amp; Exposure</span>
+                  <button
+                    type="button"
+                    disabled={autoBusy}
+                    onClick={handleIphoneAutoEnhance}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-sky-400 py-1.5 text-[11px] font-bold text-zinc-950 shadow transition hover:opacity-95 disabled:opacity-60"
+                    title="Auto-balance exposure, shadows, highlights, vibrancy & sharpness like iPhone Photos Magic Wand"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    {autoBusy ? 'Enhancing...' : 'iPhone Auto Enhance'}
+                  </button>
+                  <label className="flex cursor-pointer items-center justify-between pt-0.5">
+                    <span className="font-semibold text-sky-300">Auto Color &amp; Exposure Curve</span>
                     <input
                       type="checkbox"
                       checked={!!adj.autoColor}
@@ -441,13 +482,48 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   )}
                 </div>
 
-                {/* Wedding LUT Presets */}
+                {/* iPhone Photo Filters */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-200">
+                      iPhone Auto Filters
+                    </span>
+                    {adj.preset !== 'none' && (
+                      <button
+                        type="button"
+                        onClick={() => setAdj({ preset: 'none' })}
+                        className="text-[10px] text-amber-400 underline"
+                      >
+                        Off
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {IPHONE_PRESET_CARDS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setAdj({ preset: p.id })}
+                        className={`flex flex-col items-center gap-1 rounded-lg px-1 py-1.5 text-[9.5px] transition ${
+                          adj.preset === p.id
+                            ? 'bg-amber-500 font-bold text-zinc-950'
+                            : 'bg-zinc-950 text-zinc-300 ring-1 ring-zinc-800 hover:ring-zinc-600'
+                        }`}
+                      >
+                        <span className={`h-2.5 w-full rounded-sm bg-gradient-to-r ${p.swatch}`} />
+                        <span className="truncate">{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Wedding & Studio Color Looks */}
                 <div>
                   <div className="mb-1.5 text-[11px] font-semibold text-zinc-300">
                     Wedding &amp; Studio Color Looks
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {PRESET_CARDS.map((p) => (
+                  <div className="grid grid-cols-2 gap-1">
+                    {WEDDING_PRESET_CARDS.map((p) => (
                       <button
                         key={p.id}
                         type="button"

@@ -348,6 +348,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Content-Disposition': `attachment; filename="${fileName.replace(/"/g, '')}"`,
+        'Cache-Control': 'no-store',
       });
       fs.createReadStream(filePath).pipe(res);
       return;

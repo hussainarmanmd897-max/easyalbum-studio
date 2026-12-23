@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ExternalLink, Sparkles, Wand2, X } from 'lucide-react';
+import { IPHONE_PRESET_CARDS } from '../../shared/photoEnhance';
 import { ColorPreset, PhotoAdjustments, SkinSmoothLevel } from '../../shared/types';
 import { albumApi } from '../api';
 
@@ -23,6 +24,12 @@ export const AiCorrectionModal: React.FC<AiCorrectionModalProps> = ({
   onClose,
 }) => {
   const [adj, setAdj] = useState<PhotoAdjustments>(initial);
+
+  useEffect(() => {
+    if (isOpen) {
+      setAdj(initial);
+    }
+  }, [isOpen, initial]);
 
   if (!isOpen) return null;
 
@@ -97,22 +104,42 @@ export const AiCorrectionModal: React.FC<AiCorrectionModalProps> = ({
             />
           </label>
 
-          {/* Tone & Color Presets */}
+          {/* Tone & iPhone Auto Presets */}
           <div className="space-y-2">
-            <div className="font-semibold text-zinc-300">Tone Preset</div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {(['none', 'bw', 'sepia', 'warm', 'vivid'] as ColorPreset[]).map((preset) => (
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-300">iPhone &amp; Color Presets</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setAdj((a) => ({
+                    ...a,
+                    autoColor: true,
+                    brightness: 8,
+                    contrast: 12,
+                    shadows: 14,
+                    highlights: -10,
+                    vibrance: 16,
+                    sharpness: 15,
+                  }))
+                }
+                className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950 hover:bg-amber-400"
+              >
+                + iPhone Auto Enhance
+              </button>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {IPHONE_PRESET_CARDS.map((p) => (
                 <button
-                  key={preset}
+                  key={p.id}
                   type="button"
-                  onClick={() => setAdj((a) => ({ ...a, preset }))}
-                  className={`rounded-lg py-1.5 capitalize ${
-                    adj.preset === preset
+                  onClick={() => setAdj((a) => ({ ...a, preset: p.id }))}
+                  className={`rounded-lg px-1.5 py-1.5 text-[10.5px] ${
+                    adj.preset === p.id
                       ? 'bg-amber-500 font-semibold text-zinc-950'
                       : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
                   }`}
                 >
-                  {preset}
+                  {p.label}
                 </button>
               ))}
             </div>

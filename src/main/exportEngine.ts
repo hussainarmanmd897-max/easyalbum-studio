@@ -31,14 +31,16 @@ function applyAdjustmentsToPixels(
   data: Uint8ClampedArray,
   adj: PhotoAdjustments
 ): void {
-  const b = (adj.brightness / 100) * 255;
-  const cFactor = (259 * (adj.contrast * 2.55 + 255)) / (255 * (259 - adj.contrast * 2.55));
-  const sat = 1 + adj.saturation / 100;
+  const expGain = Math.max(0.15, 1 + adj.brightness / 100 + (adj.autoColor ? 0.04 : 0));
+  const expLift = adj.brightness > 0 ? (adj.brightness / 100) * 14 : 0;
+  const effContrast = adj.contrast + (adj.autoColor ? 9 : 0);
+  const cFactor = (259 * (effContrast * 2.55 + 255)) / (255 * (259 - effContrast * 2.55));
+  const sat = Math.max(0, 1 + adj.saturation / 100 + (adj.autoColor ? 0.06 : 0));
   const warmth = adj.warmth * 0.6;
   const tint = (adj.tint || 0) * 0.45;
   const highlights = (adj.highlights || 0) / 100;
   const shadows = (adj.shadows || 0) / 100;
-  const vibrance = (adj.vibrance || 0) / 100;
+  const vibrance = (adj.vibrance || 0) / 100 + (adj.autoColor ? 0.06 : 0);
 
   for (let i = 0; i < data.length; i += 4) {
     let r = data[i];
@@ -56,10 +58,12 @@ function applyAdjustmentsToPixels(
       bl += delta;
     }
 
-    // Brightness
-    r += b;
-    g += b;
-    bl += b;
+    // Multiplicative Exposure / Brightness + gentle lift (matches live Canvas CSS 1:1)
+    if (adj.brightness !== 0 || adj.autoColor) {
+      r = r * expGain + expLift;
+      g = g * expGain + expLift;
+      bl = bl * expGain + expLift;
+    }
 
     // Contrast
     r = cFactor * (r - 128) + 128;
@@ -93,8 +97,52 @@ function applyAdjustmentsToPixels(
       bl += tint * 0.5;
     }
 
-    // Pro Wedding LUT Presets
-    if (adj.preset === 'bw') {
+    // iPhone Photographic Looks + Pro Wedding LUT Presets
+    if (adj.preset === 'iphone-vivid') {
+      r *= 1.05;
+      g *= 1.05;
+      bl *= 1.05;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
+      r = 1.12 * (lum + (r - lum) * 1.24 - 128) + 128;
+      g = 1.12 * (lum + (g - lum) * 1.24 - 128) + 128;
+      bl = 1.12 * (lum + (bl - lum) * 1.24 - 128) + 128;
+    } else if (adj.preset === 'iphone-vivid-warm') {
+      r = r * 1.07 + 8;
+      g = g * 1.04 + 2;
+      bl = bl * 0.94 - 6;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
+      r = 1.1 * (lum + (r - lum) * 1.2 - 128) + 128;
+      g = 1.1 * (lum + (g - lum) * 1.2 - 128) + 128;
+      bl = 1.1 * (lum + (bl - lum) * 1.2 - 128) + 128;
+    } else if (adj.preset === 'iphone-vivid-cool') {
+      r = r * 0.98 - 2;
+      g = g * 1.04 + 2;
+      bl = bl * 1.1 + 10;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
+      r = 1.12 * (lum + (r - lum) * 1.18 - 128) + 128;
+      g = 1.12 * (lum + (g - lum) * 1.18 - 128) + 128;
+      bl = 1.12 * (lum + (bl - lum) * 1.18 - 128) + 128;
+    } else if (adj.preset === 'iphone-dramatic') {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
+      r = 1.26 * ((lum + (r - lum) * 0.86) * 0.95 - 128) + 128;
+      g = 1.26 * ((lum + (g - lum) * 0.86) * 0.95 - 128) + 128;
+      bl = 1.26 * ((lum + (bl - lum) * 0.86) * 0.95 - 128) + 128;
+    } else if (adj.preset === 'iphone-dramatic-warm') {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
+      r = 1.24 * ((lum + (r - lum) * 0.88) * 0.98 + 8 - 128) + 128;
+      g = 1.24 * ((lum + (g - lum) * 0.88) * 0.96 + 2 - 128) + 128;
+      bl = 1.24 * ((lum + (bl - lum) * 0.88) * 0.88 - 8 - 128) + 128;
+    } else if (adj.preset === 'iphone-silvertone') {
+      const gray = 1.2 * (0.299 * r + 0.587 * g + 0.114 * bl * 1.04 - 128) + 132;
+      r = gray;
+      g = gray;
+      bl = gray;
+    } else if (adj.preset === 'iphone-noir') {
+      const gray = 1.42 * ((0.299 * r + 0.587 * g + 0.114 * bl) * 0.9 - 128) + 124;
+      r = gray;
+      g = gray;
+      bl = gray;
+    } else if (adj.preset === 'bw') {
       const gray = 0.299 * r + 0.587 * g + 0.114 * bl;
       r = gray;
       g = gray;
@@ -141,6 +189,17 @@ function applyAdjustmentsToPixels(
     data[i + 1] = Math.max(0, Math.min(255, g));
     data[i + 2] = Math.max(0, Math.min(255, bl));
   }
+}
+
+function drawVignetteOnCanvas(ctx: ReturnType<Canvas['getContext']>, w: number, h: number, vignettePct: number): void {
+  if (vignettePct <= 0) return;
+  const vigAlpha = Math.min(0.85, (vignettePct / 100) * 0.78);
+  const rad = Math.max(w, h) * 0.72;
+  const grad = ctx.createRadialGradient(w / 2, h / 2, rad * 0.35, w / 2, h / 2, rad);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, `rgba(0,0,0,${vigAlpha.toFixed(2)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
 }
 
 function hasNonDefaultAdjustments(adj: PhotoAdjustments): boolean {
@@ -290,16 +349,7 @@ async function renderPlacedPhotoCanvas(
     applyAdjustmentsToPixels(imgData.data, placement.adjustments);
     ctx.putImageData(imgData, 0, 0);
 
-    // Subtle radial vignette
-    if ((placement.adjustments.vignette || 0) > 0) {
-      const vigAlpha = Math.min(0.85, ((placement.adjustments.vignette || 0) / 100) * 0.78);
-      const rad = Math.max(w, h) * 0.72;
-      const grad = ctx.createRadialGradient(w / 2, h / 2, rad * 0.35, w / 2, h / 2, rad);
-      grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(1, `rgba(0,0,0,${vigAlpha.toFixed(2)})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
-    }
+    drawVignetteOnCanvas(ctx, w, h, placement.adjustments.vignette || 0);
   }
 
   // Optional corner radius clip (when user adds rounded corners in EasyAlbum)
@@ -482,6 +532,7 @@ async function renderFullBleedPsdPhotoLayer(
     const imgData = ctx.getImageData(0, 0, boxW, boxH);
     applyAdjustmentsToPixels(imgData.data, placement.adjustments);
     ctx.putImageData(imgData, 0, 0);
+    drawVignetteOnCanvas(ctx, boxW, boxH, placement.adjustments.vignette || 0);
   }
 
   const offsetX = (placement.panX || 0) * (sw * 0.5);
@@ -554,7 +605,34 @@ function appendSheetGradientPsdLayer(
   width: number,
   height: number
 ): void {
-  if (!sg?.gradientEnabled || sg.gradientOpacity <= 0) return;
+  if (!sg) return;
+  const hasTone =
+    (sg.brightness || 0) !== 0 ||
+    (sg.contrast || 0) !== 0 ||
+    (sg.saturation || 0) !== 0 ||
+    (sg.warmth || 0) !== 0;
+  if (hasTone) {
+    const applyToneToTree = (layers: Layer[]) => {
+      for (const l of layers) {
+        if (l.children) applyToneToTree(l.children);
+        if (l.canvas && l.canvas.width > 0 && l.canvas.height > 0) {
+          const c = l.canvas as unknown as Canvas;
+          const lctx = c.getContext('2d');
+          const d = lctx.getImageData(0, 0, c.width, c.height);
+          applyAdjustmentsToPixels(d.data, {
+            brightness: sg.brightness || 0,
+            contrast: sg.contrast || 0,
+            saturation: sg.saturation || 0,
+            warmth: sg.warmth || 0,
+            preset: 'none',
+          });
+          lctx.putImageData(d, 0, 0);
+        }
+      }
+    };
+    applyToneToTree(children);
+  }
+  if (!sg.gradientEnabled || sg.gradientOpacity <= 0) return;
   const blendMode: Layer['blendMode'] =
     sg.gradientBlend === 'soft-light'
       ? 'soft light'

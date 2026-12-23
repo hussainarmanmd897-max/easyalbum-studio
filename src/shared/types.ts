@@ -221,6 +221,13 @@ export interface PhotoItem {
 
 export type ColorPreset =
   | 'none'
+  | 'iphone-vivid'
+  | 'iphone-vivid-warm'
+  | 'iphone-vivid-cool'
+  | 'iphone-dramatic'
+  | 'iphone-dramatic-warm'
+  | 'iphone-silvertone'
+  | 'iphone-noir'
   | 'warm'
   | 'cinematic-gold'
   | 'royal-warm'

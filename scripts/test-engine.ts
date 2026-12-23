@@ -5,7 +5,8 @@ import { createCanvas } from '@napi-rs/canvas';
 import { readPsd, writePsdBuffer, Psd } from 'ag-psd';
 import sharp from 'sharp';
 import { autoGenerateSheets } from '../src/shared/autoFill';
-import { ALBUM_SIZE_PRESETS } from '../src/shared/presets';
+import { computeIphoneAutoAdjustments } from '../src/shared/photoEnhance';
+import { ALBUM_SIZE_PRESETS, DEFAULT_ADJUSTMENTS } from '../src/shared/presets';
 import { applySpotHealsToImageData } from '../src/shared/spotHeal';
 import { AlbumProject, AlbumTemplate } from '../src/shared/types';
 import {
@@ -1351,6 +1352,116 @@ async function main() {
   await deleteTemplateById(keptId);
   await deleteTemplateById(pack2Res.imported[0].id);
   console.log('   OK: Content-hash PSD deduplication verified (unique names kept, renamed duplicates cleaned).');
+
+  // 17. Test iPhone Auto Enhance + Brightness/Preset Fidelity in Both JPEG & Layered PSD Exports
+  console.log('17. Testing iPhone Auto Enhance & Brightness/Preset export accuracy (JPEG + PSD)...');
+  const darkSample = new Uint8ClampedArray(64 * 4);
+  for (let i = 0; i < darkSample.length; i += 4) {
+    darkSample[i] = 52;
+    darkSample[i + 1] = 48;
+    darkSample[i + 2] = 44;
+    darkSample[i + 3] = 255;
+  }
+  const iphoneAuto = computeIphoneAutoAdjustments(darkSample);
+  assert(
+    iphoneAuto.autoColor === true && (iphoneAuto.brightness || 0) > 0 && (iphoneAuto.shadows || 0) > 0,
+    'Expected iPhone Auto Enhance to lift exposure & shadows on dark portrait pixels'
+  );
+
+  const darkJpgPath = path.join(tmpDir, 'dark_portrait.jpg');
+  const darkCan = createCanvas(600, 600);
+  darkCan.getContext('2d').fillStyle = '#3c3632';
+  darkCan.getContext('2d').fillRect(0, 0, 600, 600);
+  await sharp(darkCan.toBuffer('image/png')).jpeg({ quality: 95 }).toFile(darkJpgPath);
+  const darkPhoto = await importPhotoFile(darkJpgPath, 'Wedding');
+  assert(darkPhoto, 'Expected dark test photo import');
+
+  const brBaseTpl = builtins[0];
+  const makeBrProject = (brightnessVal: number, presetVal: typeof DEFAULT_ADJUSTMENTS.preset): AlbumProject => {
+    const sh = autoGenerateSheets({
+      photos: [darkPhoto!],
+      templates: [brBaseTpl],
+      occasion: 'Wedding',
+      startingSheetNumber: 1,
+    })[0];
+    const firstKey = Object.keys(sh.placements)[0];
+    sh.placements[firstKey].adjustments = {
+      ...DEFAULT_ADJUSTMENTS,
+      brightness: brightnessVal,
+      preset: presetVal,
+    };
+    return {
+      id: `br-${brightnessVal}`,
+      name: 'Brightness Test',
+      clientName: 'Couple',
+      occasion: 'Wedding',
+      sizePreset: ALBUM_SIZE_PRESETS[0],
+      photos: [darkPhoto!],
+      sheets: [sh],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const pBase = makeBrProject(0, 'none');
+  const brOutBase = await batchExportSheets(
+    {
+      project: pBase,
+      sheetIds: pBase.sheets.map((s) => s.id),
+      outputDir: path.join(tmpDir, 'br-0'),
+      exportJpeg: true,
+      exportPsd: true,
+      jpegQuality: 95,
+      exportDpi: 100,
+    },
+    new Map<string, AlbumTemplate>([[brBaseTpl.id, brBaseTpl]])
+  );
+  const pEdit = makeBrProject(45, 'iphone-vivid-warm');
+  const brOutEdit = await batchExportSheets(
+    {
+      project: pEdit,
+      sheetIds: pEdit.sheets.map((s) => s.id),
+      outputDir: path.join(tmpDir, 'br-45'),
+      exportJpeg: true,
+      exportPsd: true,
+      jpegQuality: 95,
+      exportDpi: 100,
+    },
+    new Map<string, AlbumTemplate>([[brBaseTpl.id, brBaseTpl]])
+  );
+
+  // Sample slot 1 center in both exported JPEGs
+  const brSlot = brBaseTpl.slots[0];
+  const sampleCenter = async (jpgFile: string) => {
+    const raw = await sharp(jpgFile).raw().toBuffer({ resolveWithObject: true });
+    const px = Math.floor(((brSlot.x + brSlot.width * 0.5) / brBaseTpl.widthPx) * raw.info.width);
+    const py = Math.floor(((brSlot.y + brSlot.height * 0.5) / brBaseTpl.heightPx) * raw.info.height);
+    const idx = (py * raw.info.width + px) * 3;
+    return [raw.data[idx], raw.data[idx + 1], raw.data[idx + 2]];
+  };
+  const rgb0 = await sampleCenter(brOutBase[0].jpegPath!);
+  const rgb45 = await sampleCenter(brOutEdit[0].jpegPath!);
+  assert(
+    rgb45[0] > rgb0[0] + 20 && rgb45[0] > rgb45[2],
+    `Expected exported JPEG with +45 brightness & Vivid Warm to be brighter & warmer: base=${rgb0} edited=${rgb45}`
+  );
+
+  // Verify exported PSD clipped photo layer ALSO got brighter/warmer
+  const psd0 = readPsd(fs.readFileSync(brOutBase[0].psdPath!), { skipCompositeImageData: true });
+  const psd45 = readPsd(fs.readFileSync(brOutEdit[0].psdPath!), { skipCompositeImageData: true });
+  const findFirstPhotoLayer = (layers: typeof psd0.children) =>
+    (layers || []).find((l) => l.clipping && l.canvas);
+  const pl0 = findFirstPhotoLayer(psd0.children);
+  const pl45 = findFirstPhotoLayer(psd45.children);
+  assert(pl0?.canvas && pl45?.canvas, 'Expected clipped photo layer in exported PSD');
+  const d0 = (pl0!.canvas as unknown as ReturnType<typeof createCanvas>).data();
+  const d45 = (pl45!.canvas as unknown as ReturnType<typeof createCanvas>).data();
+  const midOff = Math.floor((d0.length / 8)) * 4;
+  assert(
+    d45[midOff] > d0[midOff] + 20,
+    `Expected exported PSD layer to preserve brightness edit: baseR=${d0[midOff]} editedR=${d45[midOff]}`
+  );
+  console.log('   OK: iPhone Auto Enhance & Brightness/Preset export accuracy verified.');
 
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });

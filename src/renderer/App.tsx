@@ -2903,6 +2903,13 @@ export default function App() {
         isOpen={isExportOpen}
         project={activeProject}
         activeSheetId={activeSheetId}
+        onBeforeExport={async () => {
+          const latest = activeProjectRef.current;
+          if (latest) {
+            await persistProject(latest, false, true);
+          }
+          return activeProjectRef.current || undefined;
+        }}
         onClose={() => setIsExportOpen(false)}
       />
 

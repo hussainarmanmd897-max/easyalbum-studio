@@ -8,6 +8,7 @@ import {
   Crop,
   Eraser,
   FlipHorizontal2,
+  Hand,
   ImagePlus,
   Layers,
   Maximize2,
@@ -22,6 +23,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { applySpotHealsToImageData } from '../../shared/spotHeal';
+import { buildPhotoCssFilter } from '../../shared/photoEnhance';
 import {
   buildHeartPolygonPoints,
   ResolvedSheetSlot,
@@ -75,23 +77,7 @@ interface SheetCanvasProps {
 }
 
 function buildCssFilter(adj: PhotoAdjustments): string {
-  const shadowLift = (adj.shadows || 0) * 0.2;
-  const highBoost = (adj.highlights || 0) * 0.15;
-  const b = 1 + (adj.brightness + shadowLift + highBoost) / 100 + (adj.autoColor ? 0.04 : 0);
-  const c = 1 + adj.contrast / 100 + (adj.autoColor ? 0.08 : 0);
-  const s = 1 + (adj.saturation + (adj.vibrance || 0) * 0.7) / 100 + (adj.autoColor ? 0.06 : 0);
-  const parts = [`brightness(${b.toFixed(2)})`, `contrast(${c.toFixed(2)})`, `saturate(${s.toFixed(2)})`];
-  if (adj.warmth > 0) parts.push(`sepia(${(adj.warmth / 160).toFixed(2)})`);
-  if ((adj.tint || 0) !== 0) parts.push(`hue-rotate(${Math.round((adj.tint || 0) * 0.4)}deg)`);
-  if (adj.preset === 'bw') parts.push('grayscale(1)');
-  else if (adj.preset === 'sepia') parts.push('sepia(0.85)');
-  else if (adj.preset === 'warm' || adj.preset === 'royal-warm') parts.push('sepia(0.24) saturate(1.14)');
-  else if (adj.preset === 'cinematic-gold') parts.push('sepia(0.18) contrast(1.08) saturate(1.1)');
-  else if (adj.preset === 'pastel-airy') parts.push('brightness(1.08) contrast(0.92) saturate(0.92)');
-  else if (adj.preset === 'moody') parts.push('brightness(0.92) contrast(1.16) saturate(0.82)');
-  else if (adj.preset === 'matte-film') parts.push('brightness(1.04) contrast(0.88) saturate(0.9)');
-  else if (adj.preset === 'vivid') parts.push('saturate(1.28) contrast(1.08)');
-  return parts.join(' ');
+  return buildPhotoCssFilter(adj);
 }
 
 function renderShapeElementSvg(el: DesignElement, ew: number, eh: number, refScale: number) {
@@ -195,10 +181,19 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   onSyncPhotoDimensions,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollWrapRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLDivElement>(null);
+  const panSheetScrollRef = useRef<{
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
   const quickTextInputRef = useRef<HTMLTextAreaElement>(null);
   const maskAlphaCacheRef = useRef<Map<string, { w: number; h: number; alpha: Uint8Array }>>(new Map());
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
+  const [sheetZoom, setSheetZoom] = useState<number>(1);
+  const [handPanMode, setHandPanMode] = useState<boolean>(false);
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
   const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
@@ -465,12 +460,14 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const availW = Math.max(200, boxSize.width - pad * 2);
   const availH = Math.max(120, boxSize.height - pad * 2);
 
-  let canvasW = availW;
-  let canvasH = canvasW / targetRatio;
-  if (canvasH > availH) {
-    canvasH = availH;
-    canvasW = canvasH * targetRatio;
+  let fitW = availW;
+  let fitH = fitW / targetRatio;
+  if (fitH > availH) {
+    fitH = availH;
+    fitW = fitH * targetRatio;
   }
+  const canvasW = Math.max(120, Math.round(fitW * sheetZoom));
+  const canvasH = Math.max(80, Math.round(fitH * sheetZoom));
 
   const isMarketPsd = template?.source === 'market-psd';
   const sg = sheet.sheetGrade;
@@ -803,12 +800,102 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-zinc-950/95 p-4"
+      className="relative h-full w-full overflow-hidden bg-zinc-950/95"
     >
+      {/* Top-Right Sheet Workspace Zoom Bar (zoom into small frames, diamonds, text & PSD components) */}
+      <div className="absolute right-3 top-2.5 z-30 flex items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onClick={() => setSheetZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300"
+          title="Zoom out sheet"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <span className="min-w-11 text-center font-semibold text-zinc-100">
+          {Math.round(sheetZoom * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={() => setSheetZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+          className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300"
+          title="Zoom in sheet (or Ctrl + Mouse Wheel)"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        {([1, 1.5, 2] as const).map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            onClick={() => {
+              setSheetZoom(preset);
+              if (preset === 1) setHandPanMode(false);
+            }}
+            className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition sm:inline ${
+              Math.abs(sheetZoom - preset) < 0.05
+                ? 'bg-amber-500 text-zinc-950'
+                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+            }`}
+          >
+            {preset === 1 ? 'Fit' : `${preset * 100}%`}
+          </button>
+        ))}
+        {sheetZoom > 1.01 && (
+          <button
+            type="button"
+            onClick={() => setHandPanMode((v) => !v)}
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+              handPanMode
+                ? 'bg-sky-500 text-zinc-950'
+                : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+            }`}
+            title="Hand tool: drag anywhere to scroll across zoomed sheet (or middle-mouse drag)"
+          >
+            <Hand className="h-3 w-3" />
+            Pan
+          </button>
+        )}
+      </div>
+
+      <div
+        ref={scrollWrapRef}
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.15 : -0.15;
+            setSheetZoom((z) => Math.max(0.5, Math.min(3, Number((z + delta).toFixed(2)))));
+          }
+        }}
+        onPointerDown={(e) => {
+          if ((handPanMode || e.button === 1) && scrollWrapRef.current) {
+            e.preventDefault();
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            panSheetScrollRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              scrollLeft: scrollWrapRef.current.scrollLeft,
+              scrollTop: scrollWrapRef.current.scrollTop,
+            };
+          }
+        }}
+        onPointerMove={(e) => {
+          const ps = panSheetScrollRef.current;
+          if (ps && scrollWrapRef.current) {
+            scrollWrapRef.current.scrollLeft = ps.scrollLeft - (e.clientX - ps.startX);
+            scrollWrapRef.current.scrollTop = ps.scrollTop - (e.clientY - ps.startY);
+          }
+        }}
+        onPointerUp={() => {
+          panSheetScrollRef.current = null;
+        }}
+        className={`h-full w-full overflow-auto ${handPanMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      >
+        <div className="flex min-h-full min-w-full items-center justify-center p-4 pb-16 sm:p-6 sm:pb-16">
       {/* Sheet Paper Surface */}
       <div
         ref={paperRef}
         onPointerMove={(e) => {
+          if (handPanMode || panSheetScrollRef.current) return;
           void handleGlobalBoxDragMove(e);
         }}
         onPointerUp={() => {
@@ -816,7 +903,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           dragSlotGeomRef.current = null;
         }}
         onPointerDown={(e) => {
-          if (eyedropperTextId || !designUnlocked) return;
+          if (handPanMode || e.button === 1 || eyedropperTextId || !designUnlocked) return;
           const aboveHit = findHitElementAt(aboveElements, e.clientX, e.clientY);
           if (aboveHit) {
             startElementDrag(e, aboveHit, 'move');
@@ -828,6 +915,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           }
         }}
         onClick={(e) => {
+          if (handPanMode) return;
           if (eyedropperTextId) {
             void handlePickSheetColorAtEvent(e);
             return;
@@ -855,9 +943,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           width: `${canvasW}px`,
           height: `${canvasH}px`,
           filter: sheetFilterCss,
-          cursor: eyedropperTextId ? 'crosshair' : undefined,
+          cursor: handPanMode ? 'grab' : eyedropperTextId ? 'crosshair' : undefined,
         }}
-        className="relative overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80"
+        className={`relative shrink-0 overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80 ${
+          handPanMode ? 'pointer-events-none' : ''
+        }`}
       >
         {/* 1. Template Background + Optional Custom Color Tint */}
         {!unpackedActive && template.backgroundLayerPath && (
@@ -1667,6 +1757,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             )}
           </div>
         )}
+      </div>
+        </div>
       </div>
 
       {replaceBoxMode && (
