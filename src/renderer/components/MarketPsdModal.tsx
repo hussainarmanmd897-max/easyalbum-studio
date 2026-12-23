@@ -1,15 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
-  CheckSquare,
   ChevronDown,
   ChevronRight,
   FileCode2,
   FolderUp,
-  Layers,
   Loader2,
   SlidersHorizontal,
   Sparkles,
-  Square,
   X,
 } from 'lucide-react';
 import { ALBUM_SIZE_PRESETS } from '../../shared/presets';
@@ -20,6 +17,7 @@ import {
   OccasionCategory,
   ParsedPsdInspection,
 } from '../../shared/types';
+import { PsdLayerPreviewPicker } from './PsdLayerPreviewPicker';
 
 interface MarketPsdModalProps {
   isOpen: boolean;
@@ -435,41 +433,13 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Clean Visual Preview */}
-              <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                <img
-                  src={inspection.previewDataUrl}
-                  alt="PSD Preview"
-                  className="mx-auto block max-h-72 w-full object-contain"
-                />
-                {/* Highlight overlays for detected slots */}
-                <div className="pointer-events-none absolute inset-0 mx-auto aspect-auto">
-                  {inspection.layers
-                    .filter((l) => selectedSlotIds.has(l.id))
-                    .map((l, idx) => {
-                      const leftPct = (l.left / inspection.widthPx) * 100;
-                      const topPct = (l.top / inspection.heightPx) * 100;
-                      const widthPct = (l.width / inspection.widthPx) * 100;
-                      const heightPct = (l.height / inspection.heightPx) * 100;
-                      return (
-                        <div
-                          key={l.id}
-                          style={{
-                            left: `${leftPct}%`,
-                            top: `${topPct}%`,
-                            width: `${widthPct}%`,
-                            height: `${heightPct}%`,
-                          }}
-                          className="absolute flex items-center justify-center border-2 border-amber-400 bg-amber-400/15"
-                        >
-                          <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950 shadow">
-                            Photo {idx + 1}
-                          </span>
-                        </div>
-                      );
-                    })}
-                </div>
-              </div>
+              {/* Interactive Exact-Aspect Visual Preview + Click-on-Frame Layer Picker */}
+              <PsdLayerPreviewPicker
+                inspection={inspection}
+                selectedLayerIds={selectedSlotIds}
+                onToggleLayer={toggleSlot}
+                showFullList={showAdvancedLayers}
+              />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
@@ -525,11 +495,11 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                     <SlidersHorizontal className="h-3 w-3" />
                     {showAdvancedLayers ? (
                       <>
-                        Hide Layer Picker <ChevronDown className="h-3 w-3" />
+                        Hide All-Layer List <ChevronDown className="h-3 w-3" />
                       </>
                     ) : (
                       <>
-                        Wrong frames? Adjust Layers <ChevronRight className="h-3 w-3" />
+                        Show All Layers ({inspection.layers.length}) <ChevronRight className="h-3 w-3" />
                       </>
                     )}
                   </button>
@@ -545,63 +515,6 @@ export const MarketPsdModal: React.FC<MarketPsdModalProps> = ({
                   </button>
                 </div>
               </div>
-
-              {/* Collapsible Advanced Layer Picker (Hidden by default!) */}
-              {showAdvancedLayers && (
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                  <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-                      <Layers className="h-4 w-4 text-amber-400" />
-                      Optional Frame Override ({inspection.layers.length} layers)
-                    </div>
-                    <span className="text-[11px] text-zinc-400">Check only photo frame layers</span>
-                  </div>
-                  <div className="max-h-56 divide-y divide-zinc-800/70 overflow-y-auto">
-                    {[...inspection.layers].reverse().map((layer) => {
-                      const checked = selectedSlotIds.has(layer.id);
-                      const disabled = layer.width <= 4 || layer.height <= 4;
-                      return (
-                        <button
-                          key={layer.id}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => toggleSlot(layer.id)}
-                          style={{ paddingLeft: `${12 + layer.depth * 14}px` }}
-                          className={`flex w-full items-center gap-2.5 py-1.5 pr-3 text-left text-xs transition ${
-                            checked
-                              ? 'bg-amber-500/15 text-amber-100'
-                              : 'text-zinc-300 hover:bg-zinc-900'
-                          } ${disabled ? 'cursor-not-allowed opacity-45' : ''}`}
-                        >
-                          {checked ? (
-                            <CheckSquare className="h-4 w-4 shrink-0 text-amber-400" />
-                          ) : (
-                            <Square className="h-4 w-4 shrink-0 text-zinc-600" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium">
-                              {layer.clipping ? `↳ ${layer.name}` : layer.name}
-                            </div>
-                            <div className="flex flex-wrap gap-1 text-[10px] text-zinc-500">
-                              <span>{layer.width}×{layer.height}</span>
-                              {layer.hasClippedAbove && (
-                                <span className="rounded bg-emerald-500/20 px-1 text-emerald-300">
-                                  Photo Frame
-                                </span>
-                              )}
-                              {layer.isDemoClippedPhoto && (
-                                <span className="rounded bg-sky-500/15 px-1 text-sky-300">
-                                  Sample Photo (Auto-Replaced)
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>

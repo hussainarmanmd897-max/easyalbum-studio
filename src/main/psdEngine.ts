@@ -106,7 +106,7 @@ function layerIdFromPath(p: number[]): string {
 }
 
 function isExplicitPhotoSlotName(name: string): boolean {
-  return /(photo|pic|picture|img|image|slot|placeholder|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|dsc|mg)[_-]?\d*\b/i.test(
+  return /(photo|pic|picture|img|image|slot|placeholder|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|album\s*dl|filled_|ph|dsc|mg)[_-]?\d*\b/i.test(
     name.trim()
   );
 }
@@ -266,12 +266,12 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
 
   const lLeft = layer.left ?? scanRect.left;
   const lTop = layer.top ?? scanRect.top;
-  const lData = lCan ? lCan.getContext('2d').getImageData(0, 0, lCan.width, lCan.height).data : null;
+  const lData = lCan ? lCan.data() : null;
 
   const mLeft = mask?.left ?? lLeft;
   const mTop = mask?.top ?? lTop;
   const mDefault = mask ? (mask.defaultColor === 255 ? 255 : 0) : 255;
-  const mData = mCan ? mCan.getContext('2d').getImageData(0, 0, mCan.width, mCan.height).data : null;
+  const mData = mCan ? mCan.data() : null;
 
   const step = Math.max(2, Math.floor(Math.max(scanRect.width, scanRect.height) / 360));
   const threshold = 16;
@@ -666,6 +666,83 @@ function rgbColorToCss(color: unknown): string | null {
   return null;
 }
 
+function applySolidColorOverlayEffect(
+  srcCanvas: Canvas,
+  layer: Layer,
+  outW: number,
+  outH: number
+): Canvas {
+  const fills = layer.effects?.solidFill;
+  if (!fills || fills.length === 0) return srcCanvas;
+  const active = fills.find(
+    (f) => f && f.enabled !== false && f.present !== false && rgbColorToCss(f.color)
+  );
+  if (!active) return srcCanvas;
+  const css = rgbColorToCss(active.color);
+  if (!css) return srcCanvas;
+
+  const cw = Math.max(1, Math.round(outW));
+  const ch = Math.max(1, Math.round(outH));
+  const tinted = createCanvas(cw, ch);
+  const tctx = tinted.getContext('2d');
+  tctx.drawImage(srcCanvas, 0, 0, cw, ch);
+  tctx.globalCompositeOperation = 'source-atop';
+  tctx.globalAlpha = typeof active.opacity === 'number' ? Math.max(0, Math.min(1, active.opacity)) : 1;
+  tctx.fillStyle = css;
+  tctx.fillRect(0, 0, cw, ch);
+  return tinted;
+}
+
+function drawSlotStrokeEffectBackdrop(
+  sheetCtx: SKRSContext2D,
+  slotMaskCanvas: Canvas,
+  slot: { x: number; y: number; width: number; height: number },
+  layer: Layer,
+  sheetScale: number
+): boolean {
+  const strokes = layer.effects?.stroke;
+  if (!strokes || strokes.length === 0) return false;
+  const active = strokes.find(
+    (s) => s && s.enabled !== false && s.present !== false && rgbColorToCss(s.color)
+  );
+  if (!active) return false;
+  const css = rgbColorToCss(active.color);
+  if (!css) return false;
+
+  const rawSize = typeof active.size?.value === 'number' ? active.size.value : 8;
+  const strokePx = Math.max(1.5, rawSize * sheetScale);
+  const pos = active.position || 'outside';
+  if (pos === 'inside') return false;
+
+  const pad = Math.ceil(strokePx) + 2;
+  const sw = Math.max(1, Math.round(slot.width * sheetScale));
+  const sh = Math.max(1, Math.round(slot.height * sheetScale));
+  const ring = createCanvas(sw + pad * 2, sh + pad * 2);
+  const rctx = ring.getContext('2d');
+
+  // Stamp radially around the mask silhouette to trace any circle/diamond/brush edge smoothly
+  const steps = 12;
+  for (let i = 0; i < steps; i++) {
+    const ang = (i * Math.PI * 2) / steps;
+    rctx.drawImage(
+      slotMaskCanvas,
+      pad + Math.cos(ang) * strokePx,
+      pad + Math.sin(ang) * strokePx,
+      sw,
+      sh
+    );
+  }
+  rctx.globalCompositeOperation = 'source-in';
+  rctx.fillStyle = css;
+  rctx.fillRect(0, 0, ring.width, ring.height);
+
+  sheetCtx.save();
+  sheetCtx.globalAlpha = typeof active.opacity === 'number' ? Math.max(0, Math.min(1, active.opacity)) : 1;
+  sheetCtx.drawImage(ring, slot.x * sheetScale - pad, slot.y * sheetScale - pad);
+  sheetCtx.restore();
+  return true;
+}
+
 function compositePsdToCanvas(
   psd: Psd,
   excludeIds: Set<string> = new Set(),
@@ -758,14 +835,23 @@ function compositePsdToCanvas(
       const lb = isVectorSynth ? getLayerBounds(layer) : null;
       const lx = ((lb && lb.width > 0 ? lb.left : layer.left) ?? 0) * scale;
       const ly = ((lb && lb.height > 0 ? lb.top : layer.top) ?? 0) * scale;
-      const lw =
+      let lw =
         layerCanvas === (layer.canvas as unknown as Canvas)
           ? layerCanvas.width * scale
           : layerCanvas.width;
-      const lh =
+      let lh =
         layerCanvas === (layer.canvas as unknown as Canvas)
           ? layerCanvas.height * scale
           : layerCanvas.height;
+
+      if (!layer.clipping && layer.effects?.solidFill?.length) {
+        const tinted = applySolidColorOverlayEffect(layerCanvas, layer, lw, lh);
+        if (tinted !== layerCanvas) {
+          layerCanvas = tinted;
+          lw = tinted.width;
+          lh = tinted.height;
+        }
+      }
       const opAlpha = typeof layer.opacity === 'number' ? Math.max(0, Math.min(1, layer.opacity)) : 1;
       const fillAlpha =
         typeof layer.fillOpacity === 'number' ? Math.max(0, Math.min(1, layer.fillOpacity)) : 1;
@@ -1030,7 +1116,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
     }
   }
 
-  const includeThumbs = layersLoaded && flat.length <= 45;
+  const includeThumbs = layersLoaded && flat.length <= 80;
   const layers: ParsedPsdLayerInfo[] = flat.map((node) => {
     const bounds = effectiveMap.get(node.id)!.bounds;
     return {
@@ -1393,6 +1479,7 @@ async function extractAndWritePsdTemplateAssets(params: {
 
     const slotId = `slot-${slotNum}`;
     let maskFile: string | undefined;
+    let slotMaskForStroke: Canvas | undefined;
     const maskScale = Math.min(1800 / Math.max(1, bounds.width), 1);
 
     if (node.isGroup) {
@@ -1403,6 +1490,7 @@ async function extractAndWritePsdTemplateAssets(params: {
           .png({ compressionLevel: 1 })
           .toFile(path.join(tplDir, maskFileName));
         maskFile = maskFileName;
+        slotMaskForStroke = groupMask;
       }
     } else if (node.layer.canvas && node.layer.canvas.width > 0 && node.layer.canvas.height > 0) {
       const maskedSlot = getMaskedLayerCanvas(node.layer, maskScale) || (node.layer.canvas as unknown as Canvas);
@@ -1432,18 +1520,42 @@ async function extractAndWritePsdTemplateAssets(params: {
         .png({ compressionLevel: 1 })
         .toFile(path.join(tplDir, maskFileName));
       maskFile = maskFileName;
+      slotMaskForStroke = maskCanvas;
     }
 
     let backdropFile: string | undefined;
     const backdropIds = slotBackdrops.get(node.id);
-    if (!compositeOnly && backdropIds && backdropIds.size > 0) {
-      const backdropExclude = new Set<string>();
-      for (const n of flat) {
-        if (!n.isGroup && !backdropIds.has(n.id)) {
-          backdropExclude.add(n.id);
+    const hasPsStroke = Boolean(
+      node.layer.effects?.stroke?.some(
+        (s) => s && s.enabled !== false && s.present !== false && s.position !== 'inside'
+      )
+    );
+    if (!compositeOnly && ((backdropIds && backdropIds.size > 0) || (hasPsStroke && slotMaskForStroke))) {
+      const sheetScale = Math.min(1800 / Math.max(1, psd.width), 1);
+      let backdropCanvas: Canvas;
+      if (backdropIds && backdropIds.size > 0) {
+        const backdropExclude = new Set<string>();
+        for (const n of flat) {
+          if (!n.isGroup && !backdropIds.has(n.id)) {
+            backdropExclude.add(n.id);
+          }
         }
+        backdropCanvas = compositePsdToCanvas(psd, backdropExclude, 1800);
+      } else {
+        backdropCanvas = createCanvas(
+          Math.max(1, Math.round(psd.width * sheetScale)),
+          Math.max(1, Math.round(psd.height * sheetScale))
+        );
       }
-      const backdropCanvas = compositePsdToCanvas(psd, backdropExclude, 1800);
+      if (hasPsStroke && slotMaskForStroke) {
+        drawSlotStrokeEffectBackdrop(
+          backdropCanvas.getContext('2d'),
+          slotMaskForStroke,
+          { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height },
+          node.layer,
+          sheetScale
+        );
+      }
       const backdropFileName = `backdrop-${slotId}.png`;
       await canvasToSharp(backdropCanvas)
         .png({ compressionLevel: 1 })

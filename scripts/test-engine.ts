@@ -876,6 +876,106 @@ async function main() {
   );
   console.log('   OK: Interleaved rims moved to slot.backdropFile, overlay clear, tiny circle detected, beige paper skipped.');
 
+  console.log('13) Verifying Photoshop Effects (Color Overlay + Slot Stroke Outline) & AlbumDL Layer Preservation...');
+  const fxW = 1200;
+  const fxH = 600;
+  const fxComp = createCanvas(fxW, fxH);
+  fxComp.getContext('2d').fillStyle = '#ffffff';
+  fxComp.getContext('2d').fillRect(0, 0, fxW, fxH);
+  const fxBg = createCanvas(fxW, fxH);
+  fxBg.getContext('2d').fillStyle = '#ffffff';
+  fxBg.getContext('2d').fillRect(0, 0, fxW, fxH);
+
+  const albumDlShape = createCanvas(400, 400);
+  albumDlShape.getContext('2d').fillStyle = '#000000';
+  albumDlShape.getContext('2d').fillRect(0, 0, 400, 400);
+  const filledAlbumDl = createCanvas(400, 400);
+  filledAlbumDl.getContext('2d').fillStyle = '#f97316';
+  filledAlbumDl.getContext('2d').fillRect(0, 0, 400, 400);
+
+  // Black shape tinted #166534 via Photoshop Effects -> Color Overlay (like Layer 5 in sample)
+  const fxOverlayShape = createCanvas(200, 120);
+  fxOverlayShape.getContext('2d').fillStyle = '#000000';
+  fxOverlayShape.getContext('2d').fillRect(0, 0, 200, 120);
+
+  const fxPsd: Psd = {
+    width: fxW,
+    height: fxH,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: fxComp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Background', left: 0, top: 0, right: fxW, bottom: fxH, canvas: fxBg as unknown as HTMLCanvasElement },
+      {
+        name: 'AlbumDL1',
+        left: 100,
+        top: 100,
+        right: 500,
+        bottom: 500,
+        canvas: albumDlShape as unknown as HTMLCanvasElement,
+        effects: {
+          stroke: [
+            {
+              enabled: true,
+              present: true,
+              position: 'outside',
+              size: { value: 14, units: 'Pixels' },
+              color: { r: 220, g: 38, b: 38 },
+              opacity: 1,
+            },
+          ],
+        },
+      },
+      { name: 'Filled_AlbumDL1', left: 100, top: 100, right: 500, bottom: 500, clipping: true, canvas: filledAlbumDl as unknown as HTMLCanvasElement },
+      {
+        name: 'Accent Bar',
+        left: 700,
+        top: 200,
+        right: 900,
+        bottom: 320,
+        canvas: fxOverlayShape as unknown as HTMLCanvasElement,
+        effects: {
+          solidFill: [
+            {
+              enabled: true,
+              present: true,
+              color: { r: 22, g: 163, b: 74 },
+              opacity: 1,
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const fxPsdPath = path.join(tmpDir, 'effects_albumdl.psd');
+  fs.writeFileSync(fxPsdPath, Buffer.from(writePsdBuffer(fxPsd)));
+  const fxInsp = await inspectMarketPsd(fxPsdPath);
+  const fxImported = await importMarketPsdTemplate({
+    sourcePsdPath: fxPsdPath,
+    name: 'Effects AlbumDL Test',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: fxInsp.detectedSlotLayerIds,
+  });
+  assert.strictEqual(fxImported.slots.length, 1);
+  const fxSlot = fxImported.slots[0];
+  assert(
+    fxSlot.backdropFile && fs.existsSync(path.join(path.dirname(fxImported.psdFilePath), fxSlot.backdropFile)),
+    'Slot outer Photoshop Stroke Effect must generate backdrop-slot-1.png'
+  );
+  // Check Accent Bar in overlay.png got green Color Overlay (#16a34a) instead of black (#000000)
+  const fxOvRaw = await sharp(fxImported.overlayLayerPath!).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const fxX = Math.floor(fxOvRaw.info.width * (800 / fxW));
+  const fxY = Math.floor(fxOvRaw.info.height * (260 / fxH));
+  const fxIdx = (fxY * fxOvRaw.info.width + fxX) * 4;
+  assert(
+    fxOvRaw.data[fxIdx + 1] > 130 && fxOvRaw.data[fxIdx] < 60,
+    `Expected green Color Overlay pixel, got rgb(${fxOvRaw.data[fxIdx]},${fxOvRaw.data[fxIdx + 1]},${fxOvRaw.data[fxIdx + 2]})`
+  );
+  console.log('   OK: Photoshop Color Overlay, Slot Stroke Backdrop & AlbumDL pattern verified.');
+
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log('ALL ENGINE TESTS PASSED SUCCESSFULLY!');
