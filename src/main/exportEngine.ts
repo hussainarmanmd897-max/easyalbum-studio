@@ -624,6 +624,14 @@ export async function exportSheetToJpeg(
   const refScale = targetH / 3600;
 
   for (const slot of template.slots) {
+    if (slot.backdropFile) {
+      const backdropPath = path.join(tplDir, slot.backdropFile);
+      if (fs.existsSync(backdropPath)) {
+        const bdImg = await loadImage(backdropPath);
+        ctx.drawImage(bdImg, 0, 0, targetW, targetH);
+      }
+    }
+
     const sx = Math.round(slot.x * scaleX);
     const sy = Math.round(slot.y * scaleY);
     const sw = Math.round(slot.width * scaleX);
@@ -1054,6 +1062,21 @@ export async function exportSheetToPsd(
   const tplDir = path.dirname(template.psdFilePath);
   const fbRefScale = targetH / 3600;
   for (const slot of template.slots) {
+    if (slot.backdropFile) {
+      const backdropPath = path.join(tplDir, slot.backdropFile);
+      if (fs.existsSync(backdropPath)) {
+        const bdImg = await loadImage(backdropPath);
+        const bdCanvas = createCanvas(targetW, targetH);
+        bdCanvas.getContext('2d').drawImage(bdImg, 0, 0, targetW, targetH);
+        children.push({
+          name: `${slot.name} Backdrop`,
+          left: 0,
+          top: 0,
+          canvas: bdCanvas as unknown as HTMLCanvasElement,
+        });
+      }
+    }
+
     const sx = Math.round(slot.x * scaleX);
     const sy = Math.round(slot.y * scaleY);
     const sw = Math.round(slot.width * scaleX);

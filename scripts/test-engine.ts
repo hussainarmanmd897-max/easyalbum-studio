@@ -765,6 +765,117 @@ async function main() {
   assert(leftSeamAlpha < 60, `Expected feathered interior left edge alpha <60, got ${leftSeamAlpha}`);
   console.log('   OK: Brush-Masked, Full-Base-Clipped & Edge-Smart Cover Masks verified.');
 
+  console.log('12) Verifying Interleaved White Diamond/Circle Rims (backdropFile, NOT overlay), Tiny Inset Circles & No Fake Beige Paper Slots...');
+  const pW = 1800;
+  const pH = 1200;
+  const pComp = createCanvas(pW, pH);
+  pComp.getContext('2d').fillStyle = '#e7e5e4';
+  pComp.getContext('2d').fillRect(0, 0, pW, pH);
+  const pBg = createCanvas(pW, pH);
+  pBg.getContext('2d').fillStyle = '#e7e5e4';
+  pBg.getContext('2d').fillRect(0, 0, pW, pH);
+
+  // Slot 1: large right frame (x: 420..1800)
+  const rightBase = createCanvas(1380, 1200);
+  rightBase.getContext('2d').fillStyle = '#ffffff';
+  rightBase.getContext('2d').fillRect(0, 0, 1380, 1200);
+  const rightDemo = createCanvas(1380, 1200);
+  rightDemo.getContext('2d').fillStyle = '#ef4444';
+  rightDemo.getContext('2d').fillRect(0, 0, 1380, 1200);
+
+  // Masked white/beige textured background panel behind text ("Rectangle 1") -> must NOT be a slot!
+  const beigePanel = createCanvas(600, 1100);
+  beigePanel.getContext('2d').fillStyle = '#d6d3d1';
+  beigePanel.getContext('2d').fillRect(0, 0, 600, 1100);
+  const beigeMask = createCanvas(600, 1100);
+  beigeMask.getContext('2d').fillStyle = '#ffffff';
+  beigeMask.getContext('2d').fillRect(0, 0, 600, 1100);
+
+  // White circle backing plate sitting ABOVE Slot 1 (overlaps 420..820) and directly BELOW Slot 2!
+  const circleRimPlate = createCanvas(700, 700);
+  circleRimPlate.getContext('2d').fillStyle = '#ffffff';
+  circleRimPlate.getContext('2d').fillRect(0, 0, 700, 700);
+
+  // Slot 2: Left/middle circle frame inside that white rim (x: 170..770)
+  const circleSlotBase = createCanvas(600, 600);
+  circleSlotBase.getContext('2d').fillStyle = '#ffffff';
+  circleSlotBase.getContext('2d').fillRect(0, 0, 600, 600);
+  const circleSlotDemo = createCanvas(600, 600);
+  circleSlotDemo.getContext('2d').fillStyle = '#2563eb';
+  circleSlotDemo.getContext('2d').fillRect(0, 0, 600, 600);
+
+  // Slot 3: Tiny inset circle (84x84 on 1800x1200 => areaRatio ~ 0.0032 < 0.01)
+  const tinyCircleBase = createCanvas(84, 84);
+  tinyCircleBase.getContext('2d').fillStyle = '#ffffff';
+  tinyCircleBase.getContext('2d').fillRect(0, 0, 84, 84);
+  const tinyCircleDemo = createCanvas(84, 84);
+  tinyCircleDemo.getContext('2d').fillStyle = '#16a34a';
+  tinyCircleDemo.getContext('2d').fillRect(0, 0, 84, 84);
+
+  const pPsd: Psd = {
+    width: pW,
+    height: pH,
+    channels: 3,
+    bitsPerChannel: 8,
+    colorMode: 3,
+    canvas: pComp as unknown as HTMLCanvasElement,
+    children: [
+      { name: 'Background', left: 0, top: 0, right: pW, bottom: pH, canvas: pBg as unknown as HTMLCanvasElement },
+      { name: 'Right Base', left: 420, top: 0, right: 1800, bottom: 1200, canvas: rightBase as unknown as HTMLCanvasElement },
+      { name: 'Right Demo', left: 420, top: 0, right: 1800, bottom: 1200, clipping: true, canvas: rightDemo as unknown as HTMLCanvasElement },
+      {
+        name: 'Rectangle 1',
+        left: 1180,
+        top: 50,
+        right: 1780,
+        bottom: 1150,
+        canvas: beigePanel as unknown as HTMLCanvasElement,
+        mask: { left: 1180, top: 50, right: 1780, bottom: 1150, defaultColor: 0, canvas: beigeMask as unknown as HTMLCanvasElement },
+      },
+      { name: 'White Circle Rim', left: 120, top: 250, right: 820, bottom: 950, canvas: circleRimPlate as unknown as HTMLCanvasElement },
+      { name: 'Circle Frame', left: 170, top: 300, right: 770, bottom: 900, canvas: circleSlotBase as unknown as HTMLCanvasElement },
+      { name: 'Circle Demo', left: 170, top: 300, right: 770, bottom: 900, clipping: true, canvas: circleSlotDemo as unknown as HTMLCanvasElement },
+      { name: 'Tiny Circle Frame', left: 950, top: 900, right: 1034, bottom: 984, canvas: tinyCircleBase as unknown as HTMLCanvasElement },
+      { name: 'Tiny Demo', left: 950, top: 900, right: 1034, bottom: 984, clipping: true, canvas: tinyCircleDemo as unknown as HTMLCanvasElement },
+    ],
+  };
+
+  const pPsdPath = path.join(tmpDir, 'interleaved_diamond_circle.psd');
+  fs.writeFileSync(pPsdPath, Buffer.from(writePsdBuffer(pPsd)));
+  const pInspection = await inspectMarketPsd(pPsdPath);
+  const pAutoNames = pInspection.layers.filter((l) => l.autoDetectedSlot).map((l) => l.name);
+  assert(pAutoNames.includes('Right Base'), 'Missing Right Base');
+  assert(pAutoNames.includes('Circle Frame'), 'Missing Circle Frame');
+  assert(pAutoNames.includes('Tiny Circle Frame'), `Missing tiny inset clipped circle (<1% area) in ${pAutoNames.join(', ')}`);
+  assert(!pAutoNames.includes('Rectangle 1'), 'Masked solid beige Rectangle 1 must NOT be detected as photo slot');
+  assert(!pAutoNames.includes('White Circle Rim'), 'White Circle Rim must NOT be detected as photo slot');
+
+  const pImported = await importMarketPsdTemplate({
+    sourcePsdPath: pPsdPath,
+    name: 'Interleaved Rim Test',
+    occasion: 'Wedding',
+    sizePresetId: '12x36',
+    selectedSlotLayerIds: pInspection.detectedSlotLayerIds,
+  });
+  assert.strictEqual(pImported.slots.length, 3);
+  const circleSlot = pImported.slots.find((s) => s.name === 'Circle Frame')!;
+  assert(
+    circleSlot.backdropFile && fs.existsSync(path.join(path.dirname(pImported.psdFilePath), circleSlot.backdropFile)),
+    'Circle Frame must preserve its intermediate White Circle Rim in backdropFile'
+  );
+
+  // Verify overlay.png has ZERO white opaque pixels blocking Circle Frame center!
+  const ovRaw = await sharp(pImported.overlayLayerPath!).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const ovCx = Math.floor(ovRaw.info.width * (470 / pW));
+  const ovCy = Math.floor(ovRaw.info.height * (600 / pH));
+  const ovCenterAlpha = ovRaw.data[(ovCy * ovRaw.info.width + ovCx) * 4 + 3];
+  assert.strictEqual(
+    ovCenterAlpha,
+    0,
+    `overlay.png center of Circle Frame must be transparent (alpha=0), got ${ovCenterAlpha}`
+  );
+  console.log('   OK: Interleaved rims moved to slot.backdropFile, overlay clear, tiny circle detected, beige paper skipped.');
+
   // Clean up temp test folder
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log('ALL ENGINE TESTS PASSED SUCCESSFULLY!');

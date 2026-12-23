@@ -97,6 +97,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLDivElement>(null);
   const quickTextInputRef = useRef<HTMLTextAreaElement>(null);
+  const maskAlphaCacheRef = useRef<Map<string, { w: number; h: number; alpha: Uint8Array }>>(new Map());
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
@@ -111,10 +112,78 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     y2: number;
   } | null>(null);
 
+  const tplDir = template ? template.psdFilePath.replace(/[\\/][^\\/]+$/, '') : '';
+
   const photoMap = useMemo(
     () => new Map<string, PhotoItem>(project.photos.map((p) => [p.id, p])),
     [project.photos]
   );
+
+  // Preload lightweight 160x160 alpha hit-test grids for masked PSD slots so transparent corners
+  // of large brush/curved frames never swallow clicks intended for diamond/circle frames underneath.
+  useEffect(() => {
+    if (!template) return;
+    let cancelled = false;
+    for (const s of template.slots) {
+      if (!s.maskFile) continue;
+      const mUrl = mediaUrl(`${tplDir}/${s.maskFile}`);
+      if (!mUrl || maskAlphaCacheRef.current.has(mUrl)) continue;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (cancelled) return;
+        const sw = Math.min(160, Math.max(16, img.naturalWidth || 160));
+        const sh = Math.min(160, Math.max(16, img.naturalHeight || 160));
+        const c = document.createElement('canvas');
+        c.width = sw;
+        c.height = sh;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, sw, sh);
+        const rgba = ctx.getImageData(0, 0, sw, sh).data;
+        const alpha = new Uint8Array(sw * sh);
+        for (let i = 0; i < alpha.length; i++) {
+          alpha[i] = rgba[i * 4 + 3];
+        }
+        maskAlphaCacheRef.current.set(mUrl, { w: sw, h: sh, alpha });
+      };
+      img.src = mUrl;
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [template, tplDir]);
+
+  const resolveHitSlotId = (preferredSlotId: string, clientX: number, clientY: number): string => {
+    if (!template || !paperRef.current) return preferredSlotId;
+    const rect = paperRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return preferredSlotId;
+    const docX = ((clientX - rect.left) / rect.width) * template.widthPx;
+    const docY = ((clientY - rect.top) / rect.height) * template.heightPx;
+
+    const isSlotOpaqueAt = (s: (typeof template.slots)[number]): boolean => {
+      if (docX < s.x || docX > s.x + s.width || docY < s.y || docY > s.y + s.height) return false;
+      if (!s.maskFile) return true;
+      const mUrl = mediaUrl(`${tplDir}/${s.maskFile}`);
+      const grid = maskAlphaCacheRef.current.get(mUrl);
+      if (!grid) return true;
+      const u = Math.max(0, Math.min(0.9999, (docX - s.x) / Math.max(1, s.width)));
+      const v = Math.max(0, Math.min(0.9999, (docY - s.y) / Math.max(1, s.height)));
+      const px = Math.floor(u * grid.w);
+      const py = Math.floor(v * grid.h);
+      return grid.alpha[py * grid.w + px] >= 20;
+    };
+
+    const pref = template.slots.find((s) => s.id === preferredSlotId);
+    if (pref && isSlotOpaqueAt(pref)) return pref.id;
+
+    // Fallback: check top-to-bottom across all other slots containing this point
+    for (let i = template.slots.length - 1; i >= 0; i--) {
+      const s = template.slots[i];
+      if (isSlotOpaqueAt(s)) return s.id;
+    }
+    return preferredSlotId;
+  };
 
   // Render live healed preview data URLs for any placed photo that has pimple/spot heal points
   const spotHealSig = useMemo(
@@ -216,7 +285,6 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     canvasW = canvasH * targetRatio;
   }
 
-  const tplDir = template ? template.psdFilePath.replace(/[\\/][^\\/]+$/, '') : '';
   const isMarketPsd = template?.source === 'market-psd';
   const sg = sheet.sheetGrade;
   const sheetFilterCss = sg
@@ -529,75 +597,95 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           }
 
           return (
-            <div
-              key={slot.id}
-              style={{
-                left: `${leftPct}%`,
-                top: `${topPct}%`,
-                width: `${widthPct}%`,
-                height: `${heightPct}%`,
-                borderRadius: cornerPx > 0 ? `${cornerPx}px` : undefined,
-                border: borderPx > 0 ? `${borderPx}px solid ${placement?.borderColor || '#ffffff'}` : undefined,
-                boxShadow: shadowPx > 0 ? `0 ${Math.round(6 * refScale)}px ${shadowPx}px rgba(0,0,0,0.55)` : undefined,
-                opacity: typeof placement?.opacity === 'number' ? placement.opacity : 1,
-                WebkitMaskImage: maskUrl ? `url("${maskUrl}")` : undefined,
-                maskImage: maskUrl ? `url("${maskUrl}")` : undefined,
-                WebkitMaskSize: maskUrl ? '100% 100%' : undefined,
-                maskSize: maskUrl ? '100% 100%' : undefined,
-                WebkitMaskRepeat: 'no-repeat',
-                maskRepeat: 'no-repeat',
-              }}
-              onClick={() => {
-                if (eyedropperTextId) return;
-                onSelectText?.(null);
-                onSelectSlot(slot.id);
-                if (!photo) {
-                  onPickPhotoForSlot(slot.id);
-                }
-              }}
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                onPickPhotoForSlot(slot.id);
-              }}
-              onPointerDown={(e) => handlePointerDown(e, slot.id, placement, slotPxW, slotPxH)}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onWheel={(e) => {
-                if (!placement?.photoId) return;
-                e.preventDefault();
-                const delta = e.deltaY < 0 ? 0.08 : -0.08;
-                const nextZoom = Math.max(0.2, Math.min(4, (placement.zoom || 1) + delta));
-                onUpdatePlacement(slot.id, { zoom: Number(nextZoom.toFixed(2)) });
-              }}
-              draggable={!!photo}
-              onDragStart={(e) => {
-                if (photo && e.altKey) {
-                  // Alt+Drag swaps between slots cleanly without interfering with Pan
-                  e.dataTransfer.setData('application/x-album-slot', slot.id);
-                } else {
+            <React.Fragment key={slot.id}>
+              {slot.backdropFile && (
+                <img
+                  src={mediaUrl(`${tplDir}/${slot.backdropFile}`)}
+                  alt=""
+                  draggable={false}
+                  className="pointer-events-none absolute inset-0 h-full w-full object-fill select-none"
+                />
+              )}
+              <div
+                style={{
+                  left: `${leftPct}%`,
+                  top: `${topPct}%`,
+                  width: `${widthPct}%`,
+                  height: `${heightPct}%`,
+                  borderRadius: cornerPx > 0 ? `${cornerPx}px` : undefined,
+                  border: borderPx > 0 ? `${borderPx}px solid ${placement?.borderColor || '#ffffff'}` : undefined,
+                  boxShadow: shadowPx > 0 ? `0 ${Math.round(6 * refScale)}px ${shadowPx}px rgba(0,0,0,0.55)` : undefined,
+                  opacity: typeof placement?.opacity === 'number' ? placement.opacity : 1,
+                  WebkitMaskImage: maskUrl ? `url("${maskUrl}")` : undefined,
+                  maskImage: maskUrl ? `url("${maskUrl}")` : undefined,
+                  WebkitMaskSize: maskUrl ? '100% 100%' : undefined,
+                  maskSize: maskUrl ? '100% 100%' : undefined,
+                  WebkitMaskRepeat: 'no-repeat',
+                  maskRepeat: 'no-repeat',
+                }}
+                onClick={(e) => {
+                  if (eyedropperTextId) return;
+                  const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
+                  const targetPl = sheet.placements[targetSlotId];
+                  const targetHasPhoto = !!(targetPl?.photoId && photoMap.has(targetPl.photoId));
+                  onSelectText?.(null);
+                  onSelectSlot(targetSlotId);
+                  if (!targetHasPhoto) {
+                    onPickPhotoForSlot(targetSlotId);
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
+                  onPickPhotoForSlot(targetSlotId);
+                }}
+                onPointerDown={(e) => {
+                  const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
+                  const targetSlotObj = template.slots.find((s) => s.id === targetSlotId) || slot;
+                  const tw = (targetSlotObj.width / template.widthPx) * canvasW;
+                  const th = (targetSlotObj.height / template.heightPx) * canvasH;
+                  handlePointerDown(e, targetSlotId, sheet.placements[targetSlotId], tw, th);
+                }}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onWheel={(e) => {
+                  if (!placement?.photoId) return;
                   e.preventDefault();
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragHoverSlot(slot.id);
-              }}
-              onDragLeave={() => setDragHoverSlot(null)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragHoverSlot(null);
-                const photoId = e.dataTransfer.getData('application/x-album-photo');
-                const fromSlot = e.dataTransfer.getData('application/x-album-slot');
-                if (photoId) {
-                  onAssignPhotoToSlot(slot.id, photoId);
-                } else if (fromSlot && fromSlot !== slot.id) {
-                  onSwapSlots(fromSlot, slot.id);
-                }
-              }}
-              className={`group touch-none absolute cursor-pointer overflow-hidden transition-shadow ${
-                photo ? 'bg-transparent' : 'bg-zinc-800/45'
-              }`}
-            >
+                  const delta = e.deltaY < 0 ? 0.08 : -0.08;
+                  const nextZoom = Math.max(0.2, Math.min(4, (placement.zoom || 1) + delta));
+                  onUpdatePlacement(slot.id, { zoom: Number(nextZoom.toFixed(2)) });
+                }}
+                draggable={!!photo}
+                onDragStart={(e) => {
+                  if (photo && e.altKey) {
+                    // Alt+Drag swaps between slots cleanly without interfering with Pan
+                    e.dataTransfer.setData('application/x-album-slot', slot.id);
+                  } else {
+                    e.preventDefault();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
+                  setDragHoverSlot(targetSlotId);
+                }}
+                onDragLeave={() => setDragHoverSlot(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragHoverSlot(null);
+                  const targetSlotId = resolveHitSlotId(slot.id, e.clientX, e.clientY);
+                  const photoId = e.dataTransfer.getData('application/x-album-photo');
+                  const fromSlot = e.dataTransfer.getData('application/x-album-slot');
+                  if (photoId) {
+                    onAssignPhotoToSlot(targetSlotId, photoId);
+                  } else if (fromSlot && fromSlot !== targetSlotId) {
+                    onSwapSlots(fromSlot, targetSlotId);
+                  }
+                }}
+                className={`group touch-none absolute cursor-pointer overflow-hidden transition-shadow ${
+                  photo ? 'bg-transparent' : 'bg-zinc-800/45'
+                }`}
+              >
               {photo ? (
                 <img
                   src={
@@ -677,7 +765,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   Drag to pan • Wheel zoom
                 </div>
               )}
-            </div>
+              </div>
+            </React.Fragment>
           );
         })}
 

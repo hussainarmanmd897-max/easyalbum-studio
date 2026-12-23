@@ -55,7 +55,9 @@ export interface TemplateSlot {
   shadow?: boolean;
   /** Optional relative path to PNG alpha mask extracted from irregular PSD shape/mask */
   maskFile?: string;
-  /** Optional relative path to rendered frame/decor above this slot */
+  /** Optional relative path to full-sheet PNG border/rim sitting directly under this slot (above earlier slots) */
+  backdropFile?: string;
+  /** Optional soft edge feather percentage for custom cover frames */
   /** Optional soft edge feather percentage for custom cover frames */
   featherPct?: number;
   fitMode: 'cover' | 'contain';

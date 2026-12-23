@@ -106,13 +106,18 @@ function layerIdFromPath(p: number[]): string {
 }
 
 function isExplicitPhotoSlotName(name: string): boolean {
-  return /(photo|pic|picture|img|image|frame|slot|box|mask|place|holder|clip|shape|rect|rectangle|ellipse|circle|rounded|smart|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|dsc|mg)[_-]?\d*\b/i.test(
+  return /(photo|pic|picture|img|image|slot|placeholder|couple|bride|groom|portrait|closeup|close[-_ ]?up|cutout|hero|model|subject|dsc|mg)[_-]?\d*\b/i.test(
     name.trim()
   );
 }
 
 function isLikelySlotName(name: string): boolean {
-  return isExplicitPhotoSlotName(name) || /^layer\s*\d+/i.test(name.trim());
+  return (
+    isExplicitPhotoSlotName(name) ||
+    /(frame|box|mask|clip|shape|rect|rectangle|ellipse|circle|rounded|smart)[_-]?\d*\b|^layer\s*\d+/i.test(
+      name.trim()
+    )
+  );
 }
 
 function isLikelyNonSlotName(name: string): boolean {
@@ -278,6 +283,8 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
   let opaqueSamples = 0;
   let sumLuma = 0;
   let sumLumaSq = 0;
+  let minLuma = 255;
+  let maxLuma = 0;
   const colorBuckets = new Set<number>();
 
   for (let sy = scanRect.top; sy < scanRect.top + scanRect.height; sy += step) {
@@ -313,6 +320,8 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
         sumLuma += luma;
         sumLumaSq += luma * luma;
+        if (luma < minLuma) minLuma = luma;
+        if (luma > maxLuma) maxLuma = luma;
         if (colorBuckets.size < 256) {
           colorBuckets.add(((r >> 5) << 10) | ((g >> 5) << 5) | (b >> 5));
         }
@@ -343,7 +352,7 @@ function getEffectiveNodeBounds(node: FlatLayerNode): {
     const mean = sumLuma / opaqueSamples;
     const variance = Math.max(0, sumLumaSq / opaqueSamples - mean * mean);
     const stdDev = Math.sqrt(variance);
-    isPhotographic = stdDev >= 14 && colorBuckets.size >= 14;
+    isPhotographic = stdDev >= 16 && colorBuckets.size >= 16 && maxLuma - minLuma >= 75;
   }
 
   return { bounds: tight, fillRatio, hasPixelData: true, isPhotographic };
@@ -864,7 +873,7 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       const bounds = effectiveMap.get(node.id)!.bounds;
       const vis = clipRectToDoc(bounds, psd.width, psd.height);
       const areaRatio = (vis.width * vis.height) / canvasArea;
-      if (areaRatio > 0.01 && areaRatio < 0.96) {
+      if (areaRatio > 0.0012 && areaRatio < 0.96 && vis.width >= 24 && vis.height >= 24) {
         hasClippedAboveSet.add(node.id);
         autoSlotIds.add(node.id);
         slotBoundsList.push({ idx, path: node.path, bounds: vis });
@@ -971,9 +980,18 @@ export async function inspectMarketPsd(psdPath: string): Promise<ParsedPsdInspec
       visAreaRatio >= 0.13 &&
       visAreaRatio <= 0.80;
 
+    const isMaskedRealLayer =
+      masked &&
+      visAreaRatio >= 0.06 &&
+      (!eff.hasPixelData ||
+        eff.isPhotographic ||
+        (!isLikelyNonSlotName(name) &&
+          !/(rect|rectangle|shape|ellipse|rounded|swatch|panel|bar|line)/i.test(name) &&
+          eff.fillRatio >= 0.25));
+
     const qualifies =
       (isSlotNamed && visAreaRatio >= 0.045) ||
-      (masked && visAreaRatio >= 0.06 && (!eff.hasPixelData || eff.isPhotographic || eff.fillRatio >= 0.25)) ||
+      isMaskedRealLayer ||
       (isSmartObject && visAreaRatio >= 0.07) ||
       (eff.isPhotographic && visAreaRatio >= 0.10 && visAreaRatio <= 0.84) ||
       (isPartialSideBottomLayer && visAreaRatio >= 0.14 && (!eff.hasPixelData || eff.isPhotographic)) ||
@@ -1087,13 +1105,14 @@ async function extractPsdTextAndSplitExclusions(params: {
 }): Promise<{
   bgExclude: Set<string>;
   overlayExclude: Set<string>;
+  slotBackdrops: Map<string, Set<string>>;
   extractedTextLayers: TextOverlay[];
 }> {
   const { psd, flat, selectedSet, demoClippedIds, tplDir, compositeOnly } = params;
-  const slotEntries: Array<{ idx: number; path: number[]; bounds: LayerRect }> = [];
+  const slotEntries: Array<{ id: string; idx: number; path: number[]; bounds: LayerRect }> = [];
   flat.forEach((node, idx) => {
     if (selectedSet.has(node.id)) {
-      slotEntries.push({ idx, path: node.path, bounds: getNodeBounds(node) });
+      slotEntries.push({ id: node.id, idx, path: node.path, bounds: getNodeBounds(node) });
     }
   });
 
@@ -1108,6 +1127,7 @@ async function extractPsdTextAndSplitExclusions(params: {
   const minSlotIdx = slotEntries.length ? slotEntries[0].idx : flat.length;
   const bgExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds]);
   const overlayExclude = new Set<string>([...selectedSet, ...demoClippedIds, ...slotDescendantIds]);
+  const slotBackdrops = new Map<string, Set<string>>();
 
   const overlapsRect = (a: LayerRect, b: LayerRect) =>
     a.left < b.left + b.width &&
@@ -1128,13 +1148,25 @@ async function extractPsdTextAndSplitExclusions(params: {
     const sitsAboveEarlierSlot = slotEntries.some(
       (s) => idx > s.idx && lb.width > 0 && overlapsRect(lb, s.bounds)
     );
-    const sitsBelowLaterSlot = slotEntries.some(
+    const laterOverlappingSlots = slotEntries.filter(
       (s) => idx < s.idx && (lb.width === 0 || overlapsRect(lb, s.bounds))
     );
-    if ((!sitsAboveEarlierSlot && sitsBelowLaterSlot) || idx <= minSlotIdx) {
-      overlayExclude.add(node.id);
-    } else {
+
+    if (laterOverlappingSlots.length === 0 && idx > minSlotIdx) {
+      // Strictly above every overlapping slot -> goes into overlay.png on top of photos
       bgExclude.add(node.id);
+    } else if (sitsAboveEarlierSlot && laterOverlappingSlots.length > 0 && lb.width > 0 && !node.layer.text) {
+      // Intermediate backing plate / white rim between an earlier slot and a later slot:
+      // NEVER put in overlay.png (which would paint white over the later slot); render directly under that slot!
+      bgExclude.add(node.id);
+      overlayExclude.add(node.id);
+      const ownerId = laterOverlappingSlots[0].id;
+      const set = slotBackdrops.get(ownerId) || new Set<string>();
+      set.add(node.id);
+      slotBackdrops.set(ownerId, set);
+    } else {
+      // Below slots -> goes into background.png
+      overlayExclude.add(node.id);
     }
   });
 
@@ -1213,7 +1245,7 @@ async function extractPsdTextAndSplitExclusions(params: {
     }
   }
 
-  return { bgExclude, overlayExclude, extractedTextLayers };
+  return { bgExclude, overlayExclude, slotBackdrops, extractedTextLayers };
 }
 
 function readPsdForTemplateExtraction(
@@ -1294,7 +1326,7 @@ async function extractAndWritePsdTemplateAssets(params: {
     slotClippedMap.set(node.id, clippedPaths);
   }
 
-  const { bgExclude, overlayExclude, extractedTextLayers } =
+  const { bgExclude, overlayExclude, slotBackdrops, extractedTextLayers } =
     await extractPsdTextAndSplitExclusions({
       psd,
       flat,
@@ -1402,6 +1434,23 @@ async function extractAndWritePsdTemplateAssets(params: {
       maskFile = maskFileName;
     }
 
+    let backdropFile: string | undefined;
+    const backdropIds = slotBackdrops.get(node.id);
+    if (!compositeOnly && backdropIds && backdropIds.size > 0) {
+      const backdropExclude = new Set<string>();
+      for (const n of flat) {
+        if (!n.isGroup && !backdropIds.has(n.id)) {
+          backdropExclude.add(n.id);
+        }
+      }
+      const backdropCanvas = compositePsdToCanvas(psd, backdropExclude, 1800);
+      const backdropFileName = `backdrop-${slotId}.png`;
+      await canvasToSharp(backdropCanvas)
+        .png({ compressionLevel: 1 })
+        .toFile(path.join(tplDir, backdropFileName));
+      backdropFile = backdropFileName;
+    }
+
     slots.push({
       id: slotId,
       name: node.layer.name || `Slot ${slotNum}`,
@@ -1414,6 +1463,7 @@ async function extractAndWritePsdTemplateAssets(params: {
       aspectRatio: bounds.width / Math.max(1, bounds.height),
       orientation: getOrientation(bounds.width, bounds.height),
       maskFile,
+      backdropFile,
       fitMode: 'cover',
     });
     slotNum++;
@@ -2364,10 +2414,10 @@ export async function redetectTemplateSlotsInPlace(
             featherPct: s.featherPct ?? 14,
           }));
 
-  // Clean up previous mask/text image extracts before regenerating
+  // Clean up previous mask/backdrop/text image extracts before regenerating
   if (!fs.existsSync(tplDir)) return null;
   for (const fname of fs.readdirSync(tplDir)) {
-    if (/^(mask-slot-|txt-)\d+\.png$/i.test(fname)) {
+    if (/^(mask-slot-|backdrop-slot-|txt-)\d+\.png$/i.test(fname)) {
       fs.rmSync(path.join(tplDir, fname), { force: true });
     }
   }
