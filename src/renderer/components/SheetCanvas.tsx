@@ -197,6 +197,27 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   const [sheetZoom, setSheetZoom] = useState<number>(1);
   const [sheetZoomLocked, setSheetZoomLocked] = useState<boolean>(false);
   const [handPanMode, setHandPanMode] = useState<boolean>(false);
+
+  const applySheetZoom = (targetOrUpdater: number | ((cur: number) => number)) => {
+    const wrap = scrollWrapRef.current;
+    const oldZ = sheetZoom;
+    const rawNext = typeof targetOrUpdater === 'function' ? targetOrUpdater(oldZ) : targetOrUpdater;
+    const nextZ = Math.max(0.5, Math.min(5, Number(rawNext.toFixed(2))));
+    if (wrap && nextZ !== oldZ) {
+      const cxRatio = (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth);
+      const cyRatio = (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, wrap.scrollHeight);
+      setSheetZoom(nextZ);
+      requestAnimationFrame(() => {
+        if (!scrollWrapRef.current) return;
+        const nw = scrollWrapRef.current;
+        nw.scrollLeft = Math.max(0, cxRatio * nw.scrollWidth - nw.clientWidth / 2);
+        nw.scrollTop = Math.max(0, cyRatio * nw.scrollHeight - nw.clientHeight / 2);
+      });
+    } else {
+      setSheetZoom(nextZ);
+    }
+    if (nextZ <= 1.01) setHandPanMode(false);
+  };
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
   const [cropGuideMode, setCropGuideMode] = useState<boolean>(false);
@@ -827,7 +848,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         <button
           type="button"
           disabled={sheetZoomLocked}
-          onClick={() => setSheetZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+          onClick={() =>
+            applySheetZoom((z) => z - (z > 2 ? 0.5 : 0.25))
+          }
           className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
           title="Zoom out sheet"
         >
@@ -839,28 +862,27 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         <button
           type="button"
           disabled={sheetZoomLocked}
-          onClick={() => setSheetZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+          onClick={() =>
+            applySheetZoom((z) => z + (z >= 2 ? 0.5 : 0.25))
+          }
           className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
-          title="Zoom in sheet (or Ctrl + Mouse Wheel)"
+          title="Zoom in sheet up to 500% (or Ctrl + Mouse Wheel)"
         >
           <ZoomIn className="h-3.5 w-3.5" />
         </button>
-        {([1, 1.5, 2] as const).map((preset) => (
+        {([1, 1.5, 2.5, 4] as const).map((preset) => (
           <button
             key={preset}
             type="button"
             disabled={sheetZoomLocked}
-            onClick={() => {
-              setSheetZoom(preset);
-              if (preset === 1) setHandPanMode(false);
-            }}
+            onClick={() => applySheetZoom(preset)}
             className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 sm:inline ${
               Math.abs(sheetZoom - preset) < 0.05
                 ? 'bg-amber-500 text-zinc-950'
                 : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
             }`}
           >
-            {preset === 1 ? 'Fit' : `${preset * 100}%`}
+            {preset === 1 ? 'Fit' : `${Math.round(preset * 100)}%`}
           </button>
         ))}
         {sheetZoom > 1.01 && (
@@ -886,8 +908,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
             if (sheetZoomLocked) return;
-            const delta = e.deltaY < 0 ? 0.15 : -0.15;
-            setSheetZoom((z) => Math.max(0.5, Math.min(3, Number((z + delta).toFixed(2)))));
+            const step = sheetZoom >= 2 ? 0.35 : 0.2;
+            const delta = e.deltaY < 0 ? step : -step;
+            applySheetZoom((z) => z + delta);
           }
         }}
         onPointerDown={(e) => {
@@ -914,8 +937,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         }}
         className={`h-full w-full overflow-auto ${handPanMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
-        <div className="flex min-h-full min-w-full items-center justify-center p-4 pb-16 sm:p-6 sm:pb-16">
-      {/* Sheet Paper Surface */}
+        <div className="flex min-h-full min-w-full p-6 pb-20 sm:p-8 sm:pb-20">
+      {/* Sheet Paper Surface (m-auto lets all 4 zoomed edges scroll cleanly without left/top clip!) */}
       <div
         ref={paperRef}
         onPointerMove={(e) => {
@@ -969,7 +992,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           filter: sheetFilterCss,
           cursor: handPanMode ? 'grab' : eyedropperTextId ? 'crosshair' : undefined,
         }}
-        className={`relative shrink-0 overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80 ${
+        className={`relative m-auto shrink-0 overflow-hidden bg-zinc-900 shadow-[0_24px_70px_rgba(0,0,0,0.75)] ring-1 ring-zinc-700/80 ${
           handPanMode ? 'pointer-events-none' : ''
         }`}
       >
@@ -1056,18 +1079,11 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const maskUrl = slot.maskFile ? mediaUrl(`${tplDir}/${slot.maskFile}`) : undefined;
 
           const refScale = canvasH / 3600;
-          const borderPx =
-            (designUnlocked || !isMarketPsd) && placement?.borderWidth
-              ? Math.max(1, placement.borderWidth * refScale)
-              : 0;
-          const cornerPx =
-            (designUnlocked || !isMarketPsd) && placement?.cornerRadius
-              ? placement.cornerRadius * refScale
-              : 0;
-          const shadowPx =
-            (designUnlocked || !isMarketPsd) && placement?.shadowBlur
-              ? placement.shadowBlur * refScale
-              : 0;
+          const borderPx = placement?.borderWidth
+            ? Math.max(1, placement.borderWidth * refScale)
+            : 0;
+          const cornerPx = placement?.cornerRadius ? placement.cornerRadius * refScale : 0;
+          const shadowPx = placement?.shadowBlur ? placement.shadowBlur * refScale : 0;
 
           // Calculate cover-fit image dimensions using true EXIF-oriented px so UI matches exportEngine 1:1
           let imgStyle: React.CSSProperties = {};
@@ -1128,10 +1144,10 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 }}
                 onClick={(e) => {
                   if (eyedropperTextId) return;
+                  e.stopPropagation();
                   if (designUnlocked) {
                     const topArt = findHitElementAt(aboveElements, e.clientX, e.clientY);
                     if (topArt) {
-                      e.stopPropagation();
                       onSelectSlot(null);
                       onSelectText?.(null);
                       onSelectElement?.(topArt.id);

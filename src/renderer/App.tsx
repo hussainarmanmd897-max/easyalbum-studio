@@ -96,7 +96,7 @@ export default function App() {
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
-  const [designUnlocked, setDesignUnlocked] = useState<boolean>(true);
+  const [designUnlocked, setDesignUnlocked] = useState<boolean>(false);
   const [unpackingElements, setUnpackingElements] = useState<boolean>(false);
   const unpackedAttemptedRef = useRef<Set<string>>(new Set());
   const [inspectorTab, setInspectorTab] = useState<'photo' | 'frame' | 'design' | 'sheet'>('photo');
@@ -909,6 +909,7 @@ export default function App() {
       extraSlots: [...(s.extraSlots || []), newSlot],
       placements: { ...s.placements, [newId]: nextPlacement },
     }));
+    setDesignUnlocked(true);
     setSelectedElementId(null);
     setSelectedTextId(null);
     setSelectedSlotId(newId);
@@ -949,6 +950,7 @@ export default function App() {
       ...s,
       elements: [...(s.elements || []), el],
     }));
+    setDesignUnlocked(true);
     setSelectedSlotId(null);
     setSelectedTextId(null);
     setSelectedElementId(el.id);
@@ -2461,12 +2463,12 @@ export default function App() {
                     className={`flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold transition ${
                       designUnlocked
                         ? 'border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
-                        : 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:border-sky-400'
+                        : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                     }`}
                     title={
                       designUnlocked
-                        ? 'PSD artwork, frames, shapes & colors are unlocked for editing'
-                        : 'Unlock PSD artwork, frame positions, shapes & borders'
+                        ? 'Design unlocked — click PSD components/shapes on canvas to move or edit. Click to lock design for easy photo editing.'
+                        : 'Design locked — background artwork & frames stay fixed while you add photos & edit filters. Click to unlock PSD layers.'
                     }
                   >
                     {designUnlocked ? (
@@ -2476,8 +2478,8 @@ export default function App() {
                       </>
                     ) : (
                       <>
-                        <Lock className="h-3.5 w-3.5 text-zinc-400" />
-                        Photos Only
+                        <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                        Design Locked
                       </>
                     )}
                   </button>

@@ -342,24 +342,40 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
         </button>
       </div>
 
-      {isDesignLocked && (
-        <div className="flex items-center justify-between gap-1.5 border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[10px] font-medium text-sky-200">
-          <span className="flex items-center gap-1.5">
-            <Lock className="h-3 w-3 shrink-0 text-sky-400" />
-            Layout locked (photos only)
-          </span>
-          {onToggleDesignLock && (
-            <button
-              type="button"
-              onClick={onToggleDesignLock}
-              className="flex items-center gap-1 rounded bg-sky-500 px-2 py-0.5 text-[10px] font-bold text-zinc-950 hover:bg-sky-400"
-            >
-              <Unlock className="h-2.5 w-2.5" />
-              Unlock
-            </button>
+      <div
+        className={`flex items-center justify-between gap-1.5 border-b px-3 py-1.5 text-[10px] font-medium ${
+          isDesignLocked
+            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
+            : 'border-sky-500/25 bg-sky-500/10 text-sky-200'
+        }`}
+      >
+        <span className="flex items-center gap-1.5">
+          {isDesignLocked ? (
+            <>
+              <Lock className="h-3 w-3 shrink-0 text-emerald-400" />
+              Design locked — safe photo &amp; filter editing
+            </>
+          ) : (
+            <>
+              <Unlock className="h-3 w-3 shrink-0 text-sky-400" />
+              Design unlocked — click PSD layers to move
+            </>
           )}
-        </div>
-      )}
+        </span>
+        {onToggleDesignLock && (
+          <button
+            type="button"
+            onClick={onToggleDesignLock}
+            className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold ${
+              isDesignLocked
+                ? 'bg-sky-500 text-zinc-950 hover:bg-sky-400'
+                : 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+            }`}
+          >
+            {isDesignLocked ? 'Unlock' : 'Lock Design'}
+          </button>
+        )}
+      </div>
 
       <div className="flex-1 overflow-y-auto p-3.5">
         {tab === 'photo' && (
@@ -776,19 +792,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </div>
                 )}
 
-                {/* Frame Graphics: Border, Radius, Shadow, Opacity */}
-                {isDesignLocked ? (
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
-                    <div className="mb-1 flex items-center gap-1.5 font-semibold text-zinc-300">
-                      <Lock className="h-3 w-3 text-sky-400" />
-                      Frame Design Locked
-                    </div>
-                    <p className="text-[10px] text-zinc-500">
-                      Original PSD frames, borders, shadows, and masks are preserved. Use Crop &amp;
-                      Zoom above to adjust your photo inside the frame.
-                    </p>
-                  </div>
-                ) : (
+                {/* Frame Graphics: Border, Radius, Shadow, Opacity (always editable on any template) */}
                 <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
                   <div className="text-[11px] font-semibold text-zinc-300">
                     Frame Borders &amp; Effects
@@ -876,7 +880,6 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     />
                   </div>
                 </div>
-                )}
               </>
             ) : (
               <p className="text-[11px] text-zinc-500">Select a frame on the sheet first.</p>
@@ -886,6 +889,18 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
 
         {tab === 'design' && activeSheet && (
           <div className="space-y-4">
+            {isDesignLocked && onToggleDesignLock && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 p-2.5 text-[10.5px] text-sky-200">
+                <span>Unlock canvas to drag &amp; resize PSD layers or frames on the sheet.</span>
+                <button
+                  type="button"
+                  onClick={onToggleDesignLock}
+                  className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1 text-[10px] font-bold text-zinc-950 hover:bg-sky-400"
+                >
+                  Unlock
+                </button>
+              </div>
+            )}
             {/* Quick Add Photo Frames */}
             {onAddExtraSlot && (
               <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
@@ -1425,18 +1440,6 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
             })()}
 
             {/* Sheet Background Tint Override */}
-            {isDesignLocked ? (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-zinc-400">
-                <div className="mb-1 flex items-center gap-1.5 font-semibold text-zinc-300">
-                  <Lock className="h-3 w-3 text-sky-400" />
-                  Market PSD Artwork Locked
-                </div>
-                <p className="text-[10px] text-zinc-500">
-                  Backgrounds, frame shapes, and decorative overlays are locked to preserve the
-                  original PSD design. Text layers and photos remain editable below!
-                </p>
-              </div>
-            ) : (
             <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-300">
@@ -1486,7 +1489,6 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                 />
               </div>
             </div>
-            )}
 
             {/* Editable Text on PSD & Ceremony Badges (unlocked even on Market PSDs!) */}
             <div className="space-y-2">
