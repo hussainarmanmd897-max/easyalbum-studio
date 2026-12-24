@@ -36,6 +36,7 @@ export function cloneTemplateTextOverlays(template?: AlbumTemplate): TextOverlay
 export function createEmptyPlacements(template: AlbumTemplate): Record<string, SlotPlacement> {
   const placements: Record<string, SlotPlacement> = {};
   for (const slot of template.slots) {
+    const saved = template.defaultSlotStyles?.[slot.id];
     placements[slot.id] = {
       slotId: slot.id,
       photoId: null,
@@ -44,7 +45,12 @@ export function createEmptyPlacements(template: AlbumTemplate): Record<string, S
       panY: 0,
       rotation: 0,
       flipH: false,
-      adjustments: { ...DEFAULT_ADJUSTMENTS },
+      borderWidth: saved?.borderWidth,
+      borderColor: saved?.borderColor,
+      cornerRadius: saved?.cornerRadius,
+      shadowBlur: saved?.shadowBlur,
+      opacity: saved?.opacity,
+      adjustments: saved?.adjustments ? { ...DEFAULT_ADJUSTMENTS, ...saved.adjustments } : { ...DEFAULT_ADJUSTMENTS },
     };
   }
   return placements;
@@ -156,6 +162,9 @@ export function autoGenerateSheets(params: {
       psdTextSynced: true,
       elements: cloneTemplateDesignElements(chosenTemplate),
       elementsSynced: Boolean(chosenTemplate.elementsSynced && chosenTemplate.designElements?.length),
+      sheetGrade: chosenTemplate.defaultSheetGrade
+        ? { ...chosenTemplate.defaultSheetGrade }
+        : undefined,
     });
 
     sheetNo++;

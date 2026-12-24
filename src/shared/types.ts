@@ -164,6 +164,10 @@ export interface AlbumTemplate {
   sourceFileName?: string;
   /** Optional PSD layer IDs hidden/removed by the user (e.g., pack watermarks / promo cards) */
   hiddenLayerIds?: string[];
+  /** Optional saved whole-sheet color grade & gradient preset (when saved via Save as Template) */
+  defaultSheetGrade?: SheetColorGrade;
+  /** Optional saved per-slot photo filter/brightness adjustments & frame graphics */
+  defaultSlotStyles?: Record<string, Partial<SlotPlacement>>;
   slots: TemplateSlot[];
   createdAt: string;
 }

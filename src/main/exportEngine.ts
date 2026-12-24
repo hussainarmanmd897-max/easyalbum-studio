@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import { applySpotHealsToImageData } from '../shared/spotHeal';
 import {
   buildHeartPolygonPoints,
+  fillLinearGradientForSheetGrade,
   resolveEffectiveSlots,
   sheetUsesUnpackedElements,
 } from '../shared/sheetLayout';
@@ -549,18 +550,7 @@ function buildSheetGradientCanvas(
   sg: SheetColorGrade
 ): Canvas {
   const c = createCanvas(width, height);
-  const gctx = c.getContext('2d');
-  const rad = ((sg.gradientAngle - 90) * Math.PI) / 180;
-  const cx = width / 2;
-  const cy = height / 2;
-  const halfLen = (Math.abs(width * Math.cos(rad)) + Math.abs(height * Math.sin(rad))) / 2;
-  const dx = Math.cos(rad) * halfLen;
-  const dy = Math.sin(rad) * halfLen;
-  const grad = gctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
-  grad.addColorStop(0, sg.gradientColorA || '#f59e0b');
-  grad.addColorStop(1, sg.gradientColorB || '#831843');
-  gctx.fillStyle = grad;
-  gctx.fillRect(0, 0, width, height);
+  fillLinearGradientForSheetGrade(c.getContext('2d'), width, height, sg);
   return c;
 }
 

@@ -260,6 +260,20 @@ export default function App() {
     []
   );
 
+  // Ensure pending debounced edits (gradient, brightness, etc.) flush before tab close/reload
+  useEffect(() => {
+    const onUnload = () => {
+      if (saveTimerRef.current && activeProjectRef.current && typeof navigator !== 'undefined' && navigator.sendBeacon) {
+        const blob = new Blob([JSON.stringify(activeProjectRef.current)], {
+          type: 'application/json',
+        });
+        navigator.sendBeacon('/api/projects/save', blob);
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, []);
+
   const handleUndo = useCallback(async () => {
     if (!activeProject || historyPast.length === 0) return;
     const prevSnapshot = historyPast[historyPast.length - 1];
@@ -498,6 +512,7 @@ export default function App() {
         psdTextSynced: true,
         elements: cloneTemplateDesignElements(tpl),
         elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
+        sheetGrade: tpl.defaultSheetGrade ? { ...tpl.defaultSheetGrade } : undefined,
       };
       await persistProject({ ...activeProject, sheets: [newSheet] });
       setActiveSheetId(newSheet.id);
@@ -531,6 +546,7 @@ export default function App() {
       psdTextSynced: true,
       elements: cloneTemplateDesignElements(tpl),
       elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
+      sheetGrade: tpl.defaultSheetGrade ? { ...tpl.defaultSheetGrade } : undefined,
     }));
     setSelectedElementId(null);
     setSelectedSlotId(tpl.slots[0]?.id || null);
@@ -556,6 +572,7 @@ export default function App() {
       psdTextSynced: true,
       elements: cloneTemplateDesignElements(tpl),
       elementsSynced: Boolean(tpl.elementsSynced && tpl.designElements?.length),
+      sheetGrade: tpl.defaultSheetGrade ? { ...tpl.defaultSheetGrade } : undefined,
     };
     await persistProject({
       ...activeProject,
@@ -642,28 +659,39 @@ export default function App() {
     const photo = activeProject?.photos.find((p) => p.id === photoId);
     const slot = activeTemplate?.slots.find((s) => s.id === slotId);
     const initPanY = photo && slot ? computeInitialPanY(photo, slot) : 0;
-    await updateSheet(activeSheet.id, (s) => ({
-      ...s,
-      placements: {
-        ...s.placements,
-        [slotId]: {
-          ...(s.placements[slotId] || {
-            slotId,
-            photoId: null,
+    const tplSlotDefaults = activeTemplate?.defaultSlotStyles?.[slotId];
+    await updateSheet(activeSheet.id, (s) => {
+      const existing = s.placements[slotId];
+      return {
+        ...s,
+        placements: {
+          ...s.placements,
+          [slotId]: {
+            ...(existing || {
+              slotId,
+              photoId: null,
+              zoom: 1,
+              panX: 0,
+              panY: 0,
+              rotation: 0,
+              flipH: false,
+              borderWidth: tplSlotDefaults?.borderWidth,
+              borderColor: tplSlotDefaults?.borderColor,
+              cornerRadius: tplSlotDefaults?.cornerRadius,
+              shadowBlur: tplSlotDefaults?.shadowBlur,
+              opacity: tplSlotDefaults?.opacity,
+              adjustments: tplSlotDefaults?.adjustments
+                ? { ...DEFAULT_ADJUSTMENTS, ...tplSlotDefaults.adjustments }
+                : { ...DEFAULT_ADJUSTMENTS },
+            }),
+            photoId,
             zoom: 1,
             panX: 0,
-            panY: 0,
-            rotation: 0,
-            flipH: false,
-            adjustments: { ...DEFAULT_ADJUSTMENTS },
-          }),
-          photoId,
-          zoom: 1,
-          panX: 0,
-          panY: initPanY,
+            panY: initPanY,
+          },
         },
-      },
-    }));
+      };
+    });
     setSelectedSlotId(slotId);
   };
 
@@ -1654,7 +1682,11 @@ export default function App() {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveProject(null)}
+            onClick={async () => {
+              const latest = activeProjectRef.current || activeProject;
+              if (latest) await persistProject(latest, false, true);
+              setActiveProject(null);
+            }}
             className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/70 px-2 py-1.5 text-xs text-zinc-200 transition hover:bg-zinc-700 sm:px-2.5"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -1664,8 +1696,9 @@ export default function App() {
           <button
             type="button"
             onClick={async () => {
-              await persistProject(activeProject, false, true);
-              notify('Project saved.');
+              const latest = activeProjectRef.current || activeProject;
+              if (latest) await persistProject(latest, false, true);
+              notify('Sheet & project saved!');
             }}
             className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 sm:px-2.5"
             title="Save Album Project"

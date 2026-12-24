@@ -2,6 +2,7 @@ import {
   AlbumSheet,
   AlbumTemplate,
   DesignElement,
+  SheetColorGrade,
   TemplateSlot,
 } from './types';
 
@@ -78,6 +79,32 @@ export function resolveEffectiveSlots(
   }
 
   return out.sort((a, b) => a.zOrder - b.zOrder);
+}
+
+/**
+ * Paints a SheetColorGrade linear gradient layer onto any Canvas-2D-compatible surface.
+ */
+export function fillLinearGradientForSheetGrade(
+  ctx: {
+    createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => { addColorStop: (o: number, c: string) => void };
+    fillStyle: unknown;
+    fillRect: (x: number, y: number, w: number, h: number) => void;
+  },
+  width: number,
+  height: number,
+  sg: Pick<SheetColorGrade, 'gradientAngle' | 'gradientColorA' | 'gradientColorB'>
+): void {
+  const rad = (((sg.gradientAngle || 0) - 90) * Math.PI) / 180;
+  const cx = width / 2;
+  const cy = height / 2;
+  const halfLen = (Math.abs(width * Math.cos(rad)) + Math.abs(height * Math.sin(rad))) / 2;
+  const dx = Math.cos(rad) * halfLen;
+  const dy = Math.sin(rad) * halfLen;
+  const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+  grad.addColorStop(0, sg.gradientColorA || '#f59e0b');
+  grad.addColorStop(1, sg.gradientColorB || '#831843');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
 }
 
 /**

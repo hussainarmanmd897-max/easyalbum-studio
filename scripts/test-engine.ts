@@ -4,7 +4,7 @@ import path from 'path';
 import { createCanvas } from '@napi-rs/canvas';
 import { readPsd, writePsdBuffer, Psd } from 'ag-psd';
 import sharp from 'sharp';
-import { autoGenerateSheets } from '../src/shared/autoFill';
+import { autoGenerateSheets, createEmptyPlacements } from '../src/shared/autoFill';
 import { computeIphoneAutoAdjustments } from '../src/shared/photoEnhance';
 import { ALBUM_SIZE_PRESETS, DEFAULT_ADJUSTMENTS } from '../src/shared/presets';
 import { applySpotHealsToImageData } from '../src/shared/spotHeal';
@@ -397,6 +397,23 @@ async function main() {
   });
   assert(fs.existsSync(customTpl.psdFilePath), 'Saved template source.psd missing');
   assert.strictEqual(customTpl.slots.length, importedMarketTpl.slots.length);
+  assert.strictEqual(customTpl.defaultSheetGrade?.gradientEnabled, true, 'Saved template must preserve sheet gradient');
+  assert.strictEqual(
+    customTpl.defaultSlotStyles?.[firstSlotKey]?.adjustments?.preset,
+    'cinematic-gold',
+    'Saved template must preserve photo edits/preset'
+  );
+  const reusedPlacements = createEmptyPlacements(customTpl);
+  assert.strictEqual(reusedPlacements[firstSlotKey].adjustments.preset, 'cinematic-gold');
+  assert.strictEqual(reusedPlacements[firstSlotKey].borderWidth, 8);
+  const savedCustomPsd = readPsd(fs.readFileSync(customTpl.psdFilePath), {
+    skipCompositeImageData: true,
+    skipLayerImageData: true,
+  });
+  assert(
+    (savedCustomPsd.children || []).some((c) => c.name === 'Sheet Gradient Color Overlay'),
+    'Saved template PSD must retain Sheet Gradient Color Overlay'
+  );
   console.log('   OK: Saved sheet as reusable template.');
 
   console.log('7) Verifying Pimple Spot Heal, Batch Deduplication, Safe Delete & Font Registry...');

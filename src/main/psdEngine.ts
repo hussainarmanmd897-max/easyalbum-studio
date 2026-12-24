@@ -13,6 +13,7 @@ import {
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { ALBUM_SIZE_PRESETS, DEFAULT_ADJUSTMENTS, getOrientation, matchNearestSizePreset } from '../shared/presets';
+import { fillLinearGradientForSheetGrade, resolveEffectiveSlots } from '../shared/sheetLayout';
 import {
   AlbumProject,
   AlbumSheet,
@@ -3457,11 +3458,37 @@ export async function saveSheetAsTemplate(params: {
   const workW = baseTemplate.widthPx;
   const workH = baseTemplate.heightPx;
   const refScale = workH / 3600;
+  const baseDir = path.dirname(baseTemplate.psdFilePath);
+  const effectiveSlots = resolveEffectiveSlots(sheet, baseTemplate);
+
+  // Preserve unpacked PSD artwork components & Canva shapes cleanly into new template folder
+  const savedDesignElements: DesignElement[] = [];
+  for (const el of sheet.elements || []) {
+    if (el.hidden) continue;
+    let nextImgFile = el.imageFile;
+    if (el.kind === 'psd-layer' && el.imageFile) {
+      const srcElPath = path.join(baseDir, el.imageFile);
+      if (fs.existsSync(srcElPath)) {
+        const destFile = `el-${savedDesignElements.length + 1}.png`;
+        fs.copyFileSync(srcElPath, path.join(tplDir, destFile));
+        nextImgFile = destFile;
+      }
+    }
+    savedDesignElements.push({
+      ...el,
+      imageFile: nextImgFile,
+      psdLayerPath: el.psdLayerPath ? [...el.psdLayerPath] : undefined,
+    });
+  }
 
   // 1. Background (base background + optional customBgColor tint)
   const bgCanvas = createCanvas(workW, workH);
   const bctx = bgCanvas.getContext('2d');
-  if (baseTemplate.backgroundLayerPath && fs.existsSync(baseTemplate.backgroundLayerPath)) {
+  if (
+    !sheet.elementsSynced &&
+    baseTemplate.backgroundLayerPath &&
+    fs.existsSync(baseTemplate.backgroundLayerPath)
+  ) {
     const bgImg = await loadImage(baseTemplate.backgroundLayerPath);
     bctx.drawImage(bgImg, 0, 0, workW, workH);
   } else {
@@ -3481,11 +3508,15 @@ export async function saveSheetAsTemplate(params: {
   // 2. Overlay (base overlay + custom frame borders + ceremony badges/text overlays)
   const ovCanvas = createCanvas(workW, workH);
   const octx = ovCanvas.getContext('2d');
-  if (baseTemplate.overlayLayerPath && fs.existsSync(baseTemplate.overlayLayerPath)) {
+  if (
+    !sheet.elementsSynced &&
+    baseTemplate.overlayLayerPath &&
+    fs.existsSync(baseTemplate.overlayLayerPath)
+  ) {
     const ovImg = await loadImage(baseTemplate.overlayLayerPath);
     octx.drawImage(ovImg, 0, 0, workW, workH);
   }
-  for (const slot of baseTemplate.slots) {
+  for (const slot of effectiveSlots) {
     const pl = sheet.placements[slot.id];
     if (pl && (pl.borderWidth || 0) > 0) {
       const bw = Math.max(1, Math.round((pl.borderWidth || 0) * refScale));
@@ -3518,17 +3549,28 @@ export async function saveSheetAsTemplate(params: {
   const overlayPath = path.join(tplDir, 'overlay.png');
   await sharp(ovCanvas.toBuffer('image/png')).png().toFile(overlayPath);
 
-  // 3. Slots, masks & layered PSD
-  const baseDir = path.dirname(baseTemplate.psdFilePath);
+  // 3. Slots, masks, saved per-slot photo filter/frame defaults & layered PSD
   const psdChildren: Layer[] = [
     { name: 'Background', left: 0, top: 0, canvas: bgCanvas as unknown as HTMLCanvasElement },
   ];
   const slots: TemplateSlot[] = [];
+  const defaultSlotStyles: Record<string, Partial<SlotPlacement>> = {};
 
-  for (let i = 0; i < baseTemplate.slots.length; i++) {
-    const srcSlot = baseTemplate.slots[i];
+  for (let i = 0; i < effectiveSlots.length; i++) {
+    const srcSlot = effectiveSlots[i];
     const pl = sheet.placements[srcSlot.id];
     const cr = pl?.cornerRadius ? Math.round(pl.cornerRadius * refScale) : 0;
+
+    if (pl) {
+      defaultSlotStyles[srcSlot.id] = {
+        adjustments: { ...DEFAULT_ADJUSTMENTS, ...pl.adjustments },
+        borderWidth: pl.borderWidth,
+        borderColor: pl.borderColor,
+        cornerRadius: pl.cornerRadius,
+        shadowBlur: pl.shadowBlur,
+        opacity: pl.opacity,
+      };
+    }
 
     const frameCanvas = createCanvas(srcSlot.width, srcSlot.height);
     const fctx = frameCanvas.getContext('2d');
@@ -3557,6 +3599,15 @@ export async function saveSheetAsTemplate(params: {
       await sharp(frameCanvas.toBuffer('image/png')).png().toFile(path.join(tplDir, maskFile));
     }
 
+    let backdropFile: string | undefined;
+    if (srcSlot.backdropFile) {
+      const srcBdPath = path.join(baseDir, srcSlot.backdropFile);
+      if (fs.existsSync(srcBdPath)) {
+        backdropFile = `backdrop-${srcSlot.id}.png`;
+        fs.copyFileSync(srcBdPath, path.join(tplDir, backdropFile));
+      }
+    }
+
     const demoCanvas = createCanvas(srcSlot.width, srcSlot.height);
     const dctx = demoCanvas.getContext('2d');
     dctx.fillStyle = '#52525b';
@@ -3583,6 +3634,7 @@ export async function saveSheetAsTemplate(params: {
       layerPath: [baseIdx],
       clippedLayerPaths: [[clippedIdx]],
       maskFile,
+      backdropFile,
     });
   }
 
@@ -3592,6 +3644,24 @@ export async function saveSheetAsTemplate(params: {
     top: 0,
     canvas: ovCanvas as unknown as HTMLCanvasElement,
   });
+
+  if (sheet.sheetGrade?.gradientEnabled && sheet.sheetGrade.gradientOpacity > 0) {
+    const gradPsdCanvas = createCanvas(workW, workH);
+    fillLinearGradientForSheetGrade(gradPsdCanvas.getContext('2d'), workW, workH, sheet.sheetGrade);
+    psdChildren.push({
+      name: 'Sheet Gradient Color Overlay',
+      left: 0,
+      top: 0,
+      opacity: sheet.sheetGrade.gradientOpacity,
+      blendMode:
+        sheet.sheetGrade.gradientBlend === 'soft-light'
+          ? 'soft light'
+          : sheet.sheetGrade.gradientBlend === 'normal'
+            ? 'normal'
+            : sheet.sheetGrade.gradientBlend,
+      canvas: gradPsdCanvas as unknown as HTMLCanvasElement,
+    });
+  }
 
   const psdPath = path.join(tplDir, 'source.psd');
   fs.writeFileSync(
@@ -3615,13 +3685,24 @@ export async function saveSheetAsTemplate(params: {
     })
   );
 
-  // 4. Preview PNG
+  // 4. Preview PNG (renders design elements + borders + gradient so template card reflects everything saved!)
   const scale = Math.min(720 / workW, 360 / workH, 1);
   const pw = Math.max(1, Math.round(workW * scale));
   const ph = Math.max(1, Math.round(workH * scale));
   const prevCanvas = createCanvas(pw, ph);
   const pctx = prevCanvas.getContext('2d');
   pctx.drawImage(bgCanvas, 0, 0, pw, ph);
+  for (const el of savedDesignElements.filter((e) => e.placementLayer === 'below-slots')) {
+    if (el.kind === 'psd-layer' && el.imageFile) {
+      const ep = path.join(tplDir, el.imageFile);
+      if (fs.existsSync(ep)) {
+        pctx.save();
+        pctx.globalAlpha = el.opacity ?? 1;
+        pctx.drawImage(await loadImage(ep), el.x * pw, el.y * ph, el.width * pw, el.height * ph);
+        pctx.restore();
+      }
+    }
+  }
   slots.forEach((s, i) => {
     pctx.fillStyle = 'rgba(212, 175, 55, 0.22)';
     pctx.fillRect(s.x * scale, s.y * scale, s.width * scale, s.height * scale);
@@ -3631,7 +3712,41 @@ export async function saveSheetAsTemplate(params: {
     pctx.textBaseline = 'middle';
     pctx.fillText(`Photo ${i + 1}`, (s.x + s.width / 2) * scale, (s.y + s.height / 2) * scale);
   });
+  for (const el of savedDesignElements.filter((e) => e.placementLayer === 'above-slots')) {
+    if (el.kind === 'psd-layer' && el.imageFile) {
+      const ep = path.join(tplDir, el.imageFile);
+      if (fs.existsSync(ep)) {
+        pctx.save();
+        pctx.globalAlpha = el.opacity ?? 1;
+        pctx.drawImage(await loadImage(ep), el.x * pw, el.y * ph, el.width * pw, el.height * ph);
+        pctx.restore();
+      }
+    } else if (el.kind === 'shape') {
+      pctx.save();
+      pctx.globalAlpha = el.opacity ?? 1;
+      pctx.fillStyle = el.fillColor === 'transparent' ? 'rgba(0,0,0,0)' : el.fillColor || '#d97706';
+      pctx.fillRect(el.x * pw, el.y * ph, el.width * pw, el.height * ph);
+      if (el.strokeWidth) {
+        pctx.strokeStyle = el.strokeColor || '#fbbf24';
+        pctx.lineWidth = Math.max(1, el.strokeWidth * scale);
+        pctx.strokeRect(el.x * pw, el.y * ph, el.width * pw, el.height * ph);
+      }
+      pctx.restore();
+    }
+  }
   pctx.drawImage(ovCanvas, 0, 0, pw, ph);
+  if (sheet.sheetGrade?.gradientEnabled && sheet.sheetGrade.gradientOpacity > 0) {
+    const gradPrev = createCanvas(pw, ph);
+    fillLinearGradientForSheetGrade(gradPrev.getContext('2d'), pw, ph, sheet.sheetGrade);
+    pctx.save();
+    pctx.globalAlpha = Math.max(0, Math.min(1, sheet.sheetGrade.gradientOpacity));
+    pctx.globalCompositeOperation =
+      sheet.sheetGrade.gradientBlend === 'normal'
+        ? 'source-over'
+        : sheet.sheetGrade.gradientBlend;
+    pctx.drawImage(gradPrev, 0, 0);
+    pctx.restore();
+  }
   const previewPath = path.join(tplDir, 'preview.png');
   await sharp(prevCanvas.toBuffer('image/png')).png().toFile(previewPath);
 
@@ -3651,6 +3766,10 @@ export async function saveSheetAsTemplate(params: {
     overlayLayerPath: overlayPath,
     textLayers: sheet.textOverlays.length > 0 ? sheet.textOverlays : undefined,
     textLayersSynced: 2,
+    designElements: savedDesignElements.length > 0 ? savedDesignElements : undefined,
+    elementsSynced: savedDesignElements.length > 0 ? 1 : undefined,
+    defaultSheetGrade: sheet.sheetGrade ? { ...sheet.sheetGrade } : undefined,
+    defaultSlotStyles: Object.keys(defaultSlotStyles).length > 0 ? defaultSlotStyles : undefined,
     slots,
     createdAt: new Date().toISOString(),
   };
