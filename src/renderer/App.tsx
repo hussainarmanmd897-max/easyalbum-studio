@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   BookOpen,
@@ -38,6 +40,7 @@ import {
   Undo2,
   Unlock,
   Wand2,
+  X,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -107,6 +110,10 @@ export default function App() {
   // Selections for EasyAlbum batch conversion
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<Set<string>>(new Set());
+  const [selectedSheetIds, setSelectedSheetIds] = useState<Set<string>>(new Set());
+  const [swapSourceSheetId, setSwapSourceSheetId] = useState<string | null>(null);
+  const [dragOverSheetId, setDragOverSheetId] = useState<string | null>(null);
+  const [pendingDeleteSheets, setPendingDeleteSheets] = useState<AlbumSheet[] | null>(null);
 
   // Filters & UI state
   const [workspaceMode, setWorkspaceMode] = useState<'designer' | 'browser' | 'psd-studio'>('designer');
@@ -734,15 +741,35 @@ export default function App() {
     });
   };
 
-  const handleDeleteSheet = async (sheetId: string) => {
-    if (!activeProject) return;
-    const filtered = activeProject.sheets
-      .filter((s) => s.id !== sheetId)
-      .map((s, i) => ({ ...s, sheetNumber: i + 1 }));
-    await persistProject({ ...activeProject, sheets: filtered });
-    if (activeSheetId === sheetId) {
+  const renumberAlbumSheets = (list: AlbumSheet[]): AlbumSheet[] =>
+    list.map((s, i) => {
+      const nextNum = i + 1;
+      const padded = String(nextNum).padStart(2, '0');
+      const nextTitle = /^Sheet \d+\s+—\s+/i.test(s.title)
+        ? s.title.replace(/^Sheet \d+\s+—\s+/i, `Sheet ${padded} — `)
+        : s.title;
+      return { ...s, sheetNumber: nextNum, title: nextTitle };
+    });
+
+  const handleDeleteSheets = async (sheetIds: string[]) => {
+    if (!activeProject || sheetIds.length === 0) return;
+    const removeSet = new Set(sheetIds);
+    const filtered = renumberAlbumSheets(
+      activeProject.sheets.filter((s) => !removeSet.has(s.id))
+    );
+    await persistProject({ ...activeProject, sheets: filtered }, true, true);
+    if (activeSheetId && removeSet.has(activeSheetId)) {
       setActiveSheetId(filtered[0]?.id || null);
     }
+    if (swapSourceSheetId && removeSet.has(swapSourceSheetId)) {
+      setSwapSourceSheetId(null);
+    }
+    setSelectedSheetIds((prev) => {
+      const next = new Set(prev);
+      for (const id of sheetIds) next.delete(id);
+      return next;
+    });
+    notify(`Deleted ${sheetIds.length} sheet(s) from album (Ctrl+Z to undo).`);
   };
 
   const handleMoveSheet = async (sheetId: string, dir: -1 | 1) => {
@@ -752,8 +779,24 @@ export default function App() {
     if (idx === -1 || target < 0 || target >= activeProject.sheets.length) return;
     const copy = [...activeProject.sheets];
     [copy[idx], copy[target]] = [copy[target], copy[idx]];
-    const renumbered = copy.map((s, i) => ({ ...s, sheetNumber: i + 1 }));
+    const renumbered = renumberAlbumSheets(copy);
     await persistProject({ ...activeProject, sheets: renumbered });
+  };
+
+  const handleSwapSheets = async (sheetAId: string, sheetBId: string) => {
+    if (!activeProject || sheetAId === sheetBId) return;
+    const idxA = activeProject.sheets.findIndex((s) => s.id === sheetAId);
+    const idxB = activeProject.sheets.findIndex((s) => s.id === sheetBId);
+    if (idxA === -1 || idxB === -1) return;
+    const numA = activeProject.sheets[idxA].sheetNumber;
+    const numB = activeProject.sheets[idxB].sheetNumber;
+    const copy = [...activeProject.sheets];
+    [copy[idxA], copy[idxB]] = [copy[idxB], copy[idxA]];
+    const renumbered = renumberAlbumSheets(copy);
+    await persistProject({ ...activeProject, sheets: renumbered }, true, true);
+    setSwapSourceSheetId(null);
+    setDragOverSheetId(null);
+    notify(`Swapped Sheet #${numA} ↔ Sheet #${numB}.`);
   };
 
   const handleDuplicateSheet = async (sheet: AlbumSheet) => {
@@ -2262,7 +2305,7 @@ export default function App() {
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="border-b border-zinc-800 p-3">
+              <div className="space-y-2 border-b border-zinc-800 p-3">
                 <button
                   type="button"
                   onClick={() => {
@@ -2274,32 +2317,122 @@ export default function App() {
                   <Plus className="h-3.5 w-3.5" />
                   Add Sheet
                 </button>
+                {swapSourceSheetId && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-[11px] text-sky-200">
+                    <span>
+                      Click target sheet to swap with #
+                      {activeProject.sheets.find((x) => x.id === swapSourceSheetId)?.sheetNumber}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSwapSourceSheetId(null)}
+                      className="font-semibold underline hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {selectedSheetIds.size > 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-red-500/10 px-2.5 py-1 text-[11px] text-red-200">
+                    <span>{selectedSheetIds.size} selected</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const list = activeProject.sheets.filter((x) =>
+                            selectedSheetIds.has(x.id)
+                          );
+                          if (list.length > 0) setPendingDeleteSheets(list);
+                        }}
+                        className="font-semibold text-red-300 underline hover:text-red-200"
+                      >
+                        Delete Selected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSheetIds(new Set())}
+                        className="text-zinc-300 underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex-1 space-y-2 overflow-y-auto p-3">
                 {activeProject.sheets.map((s, idx) => {
                   const tpl = templatesById.get(s.templateId);
                   const isActive = s.id === activeSheetId;
+                  const isSwapSource = s.id === swapSourceSheetId;
+                  const isSheetChecked = selectedSheetIds.has(s.id);
                   const filledCount = Object.values(s.placements).filter((p) => p.photoId).length;
                   const totalSlots = tpl?.slots.length || 0;
                   return (
                     <div
                       key={s.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-album-sheet', s.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes('application/x-album-sheet')) {
+                          e.preventDefault();
+                          setDragOverSheetId(s.id);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverSheetId === s.id) setDragOverSheetId(null);
+                      }}
+                      onDrop={(e) => {
+                        const fromId = e.dataTransfer.getData('application/x-album-sheet');
+                        setDragOverSheetId(null);
+                        if (fromId && fromId !== s.id) {
+                          e.preventDefault();
+                          void handleSwapSheets(fromId, s.id);
+                        }
+                      }}
                       onClick={() => {
+                        if (swapSourceSheetId) {
+                          if (swapSourceSheetId === s.id) setSwapSourceSheetId(null);
+                          else void handleSwapSheets(swapSourceSheetId, s.id);
+                          return;
+                        }
                         setActiveSheetId(s.id);
                         setSelectedSlotId(tpl?.slots[0]?.id || null);
                         setMobilePane('canvas');
                       }}
                       className={`cursor-pointer rounded-xl border p-2.5 transition ${
-                        isActive
-                          ? 'border-amber-500 bg-amber-500/10'
-                          : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-700'
+                        dragOverSheetId === s.id
+                          ? 'border-sky-400 bg-sky-500/20 ring-2 ring-sky-400/50'
+                          : isSwapSource
+                            ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400'
+                            : isActive
+                              ? 'border-amber-500 bg-amber-500/10'
+                              : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-700'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-zinc-100">
-                          #{s.sheetNumber} {s.occasion}
-                        </span>
-                        <span className="text-[10px] text-zinc-400">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isSheetChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              setSelectedSheetIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(s.id);
+                                else next.delete(s.id);
+                                return next;
+                              });
+                            }}
+                            title="Select sheet for batch delete"
+                            className="h-3.5 w-3.5 accent-amber-500"
+                          />
+                          <span className="truncate text-xs font-semibold text-zinc-100">
+                            #{s.sheetNumber} {s.occasion}
+                          </span>
+                        </div>
+                        <span className="shrink-0 text-[10px] text-zinc-400">
                           {filledCount}/{totalSlots} photos
                         </span>
                       </div>
@@ -2307,10 +2440,28 @@ export default function App() {
                         <img
                           src={mediaUrl(tpl.previewPath)}
                           alt=""
+                          draggable={false}
                           className="mt-1.5 h-16 w-full rounded bg-zinc-900 object-contain"
                         />
                       )}
                       <div className="mt-2 flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          disabled={activeProject.sheets.length < 2}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSwapSourceSheetId((cur) => (cur === s.id ? null : s.id));
+                          }}
+                          className={`flex items-center gap-0.5 rounded px-1.5 py-1 text-[10px] font-medium transition disabled:opacity-30 ${
+                            isSwapSource
+                              ? 'bg-sky-500 text-zinc-950 font-bold'
+                              : 'text-sky-300 hover:bg-sky-500/15'
+                          }`}
+                          title="Swap this sheet with another sheet (or drag & drop sheet card)"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                          Swap
+                        </button>
                         <button
                           type="button"
                           disabled={idx === 0}
@@ -2318,6 +2469,7 @@ export default function App() {
                             e.stopPropagation();
                             handleMoveSheet(s.id, -1);
                           }}
+                          title="Move sheet up"
                           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 disabled:opacity-30"
                         >
                           <ArrowUp className="h-3 w-3" />
@@ -2329,6 +2481,7 @@ export default function App() {
                             e.stopPropagation();
                             handleMoveSheet(s.id, 1);
                           }}
+                          title="Move sheet down"
                           className="rounded p-1 text-zinc-400 hover:bg-zinc-800 disabled:opacity-30"
                         >
                           <ArrowDown className="h-3 w-3" />
@@ -2348,7 +2501,7 @@ export default function App() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleDeleteSheet(s.id);
+                            setPendingDeleteSheets([s]);
                           }}
                           className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-400"
                           title="Delete sheet"
@@ -3017,6 +3170,78 @@ export default function App() {
       )}
 
       {isManualOpen && <UserManualModal onClose={() => setIsManualOpen(false)} />}
+
+      {/* Confirmation Modal Before Deleting Sheet(s) Inside a Client Album */}
+      {pendingDeleteSheets && pendingDeleteSheets.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/40 bg-zinc-900 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/15 text-red-400">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-100">
+                    Delete {pendingDeleteSheets.length === 1 ? 'Sheet' : `${pendingDeleteSheets.length} Sheets`}?
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Client: {activeProject.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteSheets(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 max-h-32 space-y-1 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+              {pendingDeleteSheets.map((sh) => {
+                const placed = Object.values(sh.placements).filter((p) => p.photoId).length;
+                return (
+                  <div key={sh.id} className="flex items-center justify-between text-zinc-200">
+                    <span className="truncate font-medium">
+                      #{sh.sheetNumber} {sh.title}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-zinc-400">
+                      {placed} photo(s)
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="mt-3 text-[11px] text-zinc-400">
+              Remaining sheets will automatically renumber. You can still use <strong>Ctrl+Z</strong> to undo.
+            </p>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteSheets(null)}
+                className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ids = pendingDeleteSheets.map((s) => s.id);
+                  setPendingDeleteSheets(null);
+                  void handleDeleteSheets(ids);
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete {pendingDeleteSheets.length === 1 ? 'Sheet' : `${pendingDeleteSheets.length} Sheets`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
