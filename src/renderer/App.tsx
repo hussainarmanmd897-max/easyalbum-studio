@@ -1634,6 +1634,67 @@ export default function App() {
     }
   };
 
+  const handleSaveFixToTemplate = async () => {
+    if (!activeProject || !activeSheet || !activeTemplate) return;
+    notify(`Saving fix permanently to "${activeTemplate.name}"...`);
+    try {
+      const res = await albumApi.applySheetFixesToTemplate(activeTemplate.id, activeSheet);
+      if (!res.template) {
+        notify('Could not update template file.');
+        return;
+      }
+      const updatedTpl = res.template;
+      const keptTextIds = new Set((updatedTpl.textLayers || []).map((t) => t.id));
+      const keptUneditedMap = new Map(
+        (updatedTpl.textLayers || []).filter((t) => !t.edited).map((t) => [t.id, t])
+      );
+
+      setTemplates((prev) => prev.map((t) => (t.id === updatedTpl.id ? updatedTpl : t)));
+
+      const proj = activeProjectRef.current || activeProject;
+      const nextSheets = proj.sheets.map((s) => {
+        if (s.templateId !== updatedTpl.id) return s;
+        const nextPlacements = createEmptyPlacements(updatedTpl);
+        for (const slot of updatedTpl.slots) {
+          if (s.placements[slot.id]) {
+            nextPlacements[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+          }
+        }
+        const syncedTexts = (s.textOverlays || []).reduce<TextOverlay[]>((acc, t) => {
+          if (t.edited || !t.psdLayerPath) {
+            acc.push(t);
+            return acc;
+          }
+          if (!keptTextIds.has(t.id)) return acc;
+          const tplVer = keptUneditedMap.get(t.id);
+          acc.push(tplVer ? { ...tplVer } : t);
+          return acc;
+        }, []);
+        return {
+          ...s,
+          placements: nextPlacements,
+          slotOverrides: undefined,
+          extraSlots: undefined,
+          elements: updatedTpl.designElements
+            ? updatedTpl.designElements.map((el) => ({ ...el }))
+            : undefined,
+          textOverlays:
+            s.id === activeSheet.id
+              ? activeSheet.textOverlays.map((t) => ({ ...t }))
+              : syncedTexts,
+          psdTextSynced: true,
+        };
+      });
+      await persistProject({ ...proj, sheets: nextSheets }, false, true);
+      bumpMediaCache();
+      notify(
+        `Saved fix permanently to "${updatedTpl.name}" — updated ${res.updatedSheets} sheet(s) across ${res.updatedProjects} folder(s)!`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save fix to PSD template.');
+    }
+  };
+
   const activeSheetIndex = activeProject ? activeProject.sheets.findIndex((s) => s.id === activeSheetId) : -1;
 
   // Keyboard shortcuts: Ctrl+Z (Undo), Ctrl+Y/Ctrl+Shift+Z (Redo), Delete (clear slot), ArrowLeft/Right (switch sheets)
@@ -2657,6 +2718,15 @@ export default function App() {
                   >
                     <Shapes className="h-3.5 w-3.5 text-sky-400" />
                     Elements
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveFixToTemplate()}
+                    className="flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                    title="Save this sheet's frame, layer, and text fixes permanently to the PSD template across all client folders"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Fix to PSD
                   </button>
                   <button
                     type="button"

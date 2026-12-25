@@ -42,6 +42,7 @@ import {
   sendTemplateAndPhotosToPhotoshop,
 } from '../main/photoshopBridge';
 import {
+  applySheetFixesToTemplate,
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
@@ -547,6 +548,15 @@ const server = http.createServer(async (req, res) => {
       const { templateId } = await readJsonBody<{ templateId: string }>(req);
       const updated = await unpackTemplateDesignElements(templateId);
       sendJson(res, 200, updated);
+      return;
+    }
+    if (pathname === '/api/templates/apply-sheet-fixes' && req.method === 'POST') {
+      const { templateId, sheet } = await readJsonBody<{
+        templateId: string;
+        sheet: import('../shared/types').AlbumSheet;
+      }>(req);
+      const result = await applySheetFixesToTemplate(templateId, sheet);
+      sendJson(res, 200, result);
       return;
     }
     if (pathname === '/api/templates/deduplicate' && req.method === 'POST') {

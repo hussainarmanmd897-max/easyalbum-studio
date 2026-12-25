@@ -47,6 +47,7 @@ import {
   importPhotoFile,
 } from './photoEngine';
 import {
+  applySheetFixesToTemplate,
   batchImportMarketPsdFolder,
   deleteTemplateById,
   ensureBuiltinTemplates,
@@ -260,6 +261,13 @@ ipcMain.handle(
   'templates:unpackElements',
   (_e, templateId: string) => {
     return unpackTemplateDesignElements(templateId);
+  }
+);
+
+ipcMain.handle(
+  'templates:applySheetFixes',
+  (_e, templateId: string, sheet: import('../shared/types').AlbumSheet) => {
+    return applySheetFixesToTemplate(templateId, sheet);
   }
 );
 

@@ -315,6 +315,11 @@ const browserApi: DesktopApi = {
       method: 'POST',
       body: JSON.stringify({ templateId }),
     }),
+  applySheetFixesToTemplate: (templateId, sheet) =>
+    apiFetch('/api/templates/apply-sheet-fixes', {
+      method: 'POST',
+      body: JSON.stringify({ templateId, sheet }),
+    }),
   deduplicateTemplates: () =>
     apiFetch('/api/templates/deduplicate', {
       method: 'POST',

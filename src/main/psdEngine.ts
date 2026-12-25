@@ -3112,6 +3112,154 @@ export async function hideLayerAcrossMatchingPsds(
   return { updatedTemplates, updatedCount: updatedTemplates.length };
 }
 
+/**
+ * Permanently saves a sheet's layout/design/text fixes (moved, resized, hidden, or added photo frames;
+ * hidden/moved/recolored PSD layers and shapes; removed or adjusted default PSD text layers) directly
+ * into the existing template AND propagates those fixes to every saved client project using that template
+ * (preserving every client's placed photos and custom-edited text names/dates).
+ */
+export async function applySheetFixesToTemplate(
+  templateId: string,
+  sheet: AlbumSheet
+): Promise<{
+  template: AlbumTemplate | null;
+  updatedProjects: number;
+  updatedSheets: number;
+}> {
+  const safeId = path.basename(templateId || '').trim();
+  if (!safeId || safeId !== templateId) {
+    return { template: null, updatedProjects: 0, updatedSheets: 0 };
+  }
+  const templatesRoot = path.resolve(getTemplatesDir());
+  const tplDir = path.resolve(templatesRoot, safeId);
+  if (!tplDir.startsWith(`${templatesRoot}${path.sep}`)) {
+    return { template: null, updatedProjects: 0, updatedSheets: 0 };
+  }
+
+  const jsonPath = path.join(tplDir, 'template.json');
+  if (!fs.existsSync(jsonPath)) {
+    return { template: null, updatedProjects: 0, updatedSheets: 0 };
+  }
+
+  const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as AlbumTemplate;
+
+  // 1. Permanently bake moved/resized/rotated/hidden/added photo frames into template.slots
+  const effectiveSlots = resolveEffectiveSlots(sheet, parsed);
+
+  // 2. Permanently bake hidden/edited/added design elements & track hidden PSD layer IDs
+  const hasElements = Array.isArray(sheet.elements) && sheet.elements.length > 0;
+  const nextElements = hasElements
+    ? sheet.elements!.map((el) => ({ ...el }))
+    : parsed.designElements;
+  const newlyHiddenIds = new Set<string>(parsed.hiddenLayerIds || []);
+  if (hasElements) {
+    for (const el of sheet.elements!) {
+      if (el.kind === 'psd-layer' && el.hidden) {
+        newlyHiddenIds.add(el.id.replace(/^psdel-/, ''));
+      }
+    }
+  }
+
+  // 3. Permanently bake removed/adjusted PSD text layers (so deleted junk text never comes back)
+  const nextTextLayers: TextOverlay[] | undefined = Array.isArray(sheet.textOverlays)
+    ? sheet.textOverlays.map((t) => ({ ...t }))
+    : parsed.textLayers;
+  const keptTextIds = new Set((nextTextLayers || []).map((t) => t.id));
+  const keptUneditedTextMap = new Map(
+    (nextTextLayers || []).filter((t) => !t.edited).map((t) => [t.id, t])
+  );
+
+  const updated: AlbumTemplate = {
+    ...parsed,
+    slots: effectiveSlots,
+    designElements: nextElements && nextElements.length > 0 ? nextElements : undefined,
+    elementsSynced: nextElements && nextElements.length > 0 ? 1 : parsed.elementsSynced,
+    hiddenLayerIds: newlyHiddenIds.size > 0 ? Array.from(newlyHiddenIds) : undefined,
+    textLayers: nextTextLayers,
+    textLayersSynced: 2,
+  };
+
+  fs.writeFileSync(jsonPath, JSON.stringify(updated, null, 2), 'utf-8');
+
+  // 4. Propagate fix across ALL saved client projects (preserving client photos & edited client text!)
+  const projectsDir = getProjectsDir();
+  let updatedProjects = 0;
+  let updatedSheets = 0;
+
+  if (fs.existsSync(projectsDir)) {
+    for (const file of fs.readdirSync(projectsDir)) {
+      if (!file.endsWith('.json')) continue;
+      const pPath = path.join(projectsDir, file);
+      try {
+        const proj = JSON.parse(fs.readFileSync(pPath, 'utf-8')) as AlbumProject;
+        let dirty = false;
+        const nextSheets = (proj.sheets || []).map((s) => {
+          if (s.templateId !== updated.id) return s;
+
+          // Keep client's placed photos & adjustments for matching slots
+          const nextPlacements: Record<string, SlotPlacement> = {};
+          for (const slot of updated.slots) {
+            if (s.placements && s.placements[slot.id]) {
+              nextPlacements[slot.id] = { ...s.placements[slot.id], slotId: slot.id };
+            } else {
+              nextPlacements[slot.id] = {
+                slotId: slot.id,
+                photoId: null,
+                zoom: 1,
+                panX: 0,
+                panY: 0,
+                rotation: 0,
+                flipH: false,
+                adjustments: { ...DEFAULT_ADJUSTMENTS },
+              };
+            }
+          }
+
+          // Update unedited PSD text layers & remove deleted PSD text layers; keep custom client edits intact!
+          const curTexts = Array.isArray(s.textOverlays) ? s.textOverlays : [];
+          const syncedTexts: TextOverlay[] = [];
+          for (const t of curTexts) {
+            if (t.edited || !t.psdLayerPath) {
+              syncedTexts.push(t);
+              continue;
+            }
+            if (!keptTextIds.has(t.id)) {
+              continue; // permanently removed from the PSD template
+            }
+            const tplVer = keptUneditedTextMap.get(t.id);
+            syncedTexts.push(tplVer ? { ...tplVer } : t);
+          }
+
+          dirty = true;
+          updatedSheets += 1;
+          return {
+            ...s,
+            placements: nextPlacements,
+            slotOverrides: undefined,
+            extraSlots: undefined,
+            elements: updated.designElements
+              ? updated.designElements.map((el) => ({ ...el }))
+              : undefined,
+            textOverlays: s.id === sheet.id && Array.isArray(sheet.textOverlays)
+              ? sheet.textOverlays.map((t) => ({ ...t }))
+              : syncedTexts,
+            psdTextSynced: true,
+          };
+        });
+
+        if (dirty) {
+          fs.writeFileSync(pPath, JSON.stringify({ ...proj, sheets: nextSheets }, null, 2), 'utf-8');
+          updatedProjects += 1;
+        }
+      } catch {
+        // skip unreadable project
+      }
+    }
+  }
+
+  return { template: updated, updatedProjects, updatedSheets };
+}
+
 function syncTemplatesToSavedProjects(updatedById: Map<string, AlbumTemplate>): void {
   const projectsDir = getProjectsDir();
   if (updatedById.size === 0 || !fs.existsSync(projectsDir)) return;

@@ -59,6 +59,10 @@ export interface DesktopApi {
     layerId: string
   ) => Promise<{ updatedTemplates: AlbumTemplate[]; updatedCount: number }>;
   unpackTemplateElements: (templateId: string) => Promise<AlbumTemplate | null>;
+  applySheetFixesToTemplate: (
+    templateId: string,
+    sheet: AlbumSheet
+  ) => Promise<{ template: AlbumTemplate | null; updatedProjects: number; updatedSheets: number }>;
   deduplicateTemplates: () => Promise<{
     removedCount: number;
     keptCount: number;
@@ -142,6 +146,8 @@ const api: DesktopApi = {
     ipcRenderer.invoke('templates:hideWatermarkBatch', templateId, layerId),
   unpackTemplateElements: (templateId) =>
     ipcRenderer.invoke('templates:unpackElements', templateId),
+  applySheetFixesToTemplate: (templateId, sheet) =>
+    ipcRenderer.invoke('templates:applySheetFixes', templateId, sheet),
   deduplicateTemplates: () => ipcRenderer.invoke('templates:deduplicate'),
   onPsdImportProgress: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, ev: BatchPsdImportProgress) => cb(ev);
