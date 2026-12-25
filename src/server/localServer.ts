@@ -32,7 +32,7 @@ import {
   installCustomFontFiles,
   registerAllCustomFonts,
 } from '../main/fontEngine';
-import { collectImagesFromFolder, importPhotoFile } from '../main/photoEngine';
+import { collectImagesFromFolder, importPhotoFilesBatch } from '../main/photoEngine';
 import { deleteProject, listProjects, saveProject } from '../main/projectStore';
 import {
   alignPhotoshopWindowTopHalf,
@@ -431,11 +431,7 @@ const server = http.createServer(async (req, res) => {
         occasion: OccasionCategory;
       }>(req);
       const files = collectImagesFromFolder(folderPath, true);
-      const items = [];
-      for (const f of files) {
-        const item = await importPhotoFile(f, occasion);
-        if (item) items.push(item);
-      }
+      const items = await importPhotoFilesBatch(files, occasion);
       sendJson(res, 200, items);
       return;
     }
@@ -444,11 +440,7 @@ const server = http.createServer(async (req, res) => {
         filePaths: string[];
         occasion: OccasionCategory;
       }>(req);
-      const items = [];
-      for (const f of filePaths) {
-        const item = await importPhotoFile(f, occasion);
-        if (item) items.push(item);
-      }
+      const items = await importPhotoFilesBatch(filePaths, occasion);
       sendJson(res, 200, items);
       return;
     }

@@ -44,7 +44,7 @@ import {
 } from './fontEngine';
 import {
   collectImagesFromFolder,
-  importPhotoFile,
+  importPhotoFilesBatch,
 } from './photoEngine';
 import {
   applySheetFixesToTemplate,
@@ -176,21 +176,11 @@ ipcMain.handle('dialog:pickFiles', async (_e, opts: { title?: string; filters?: 
 
 ipcMain.handle('photos:importFolder', async (_e, folderPath: string, occasion: OccasionCategory) => {
   const files = collectImagesFromFolder(folderPath, true);
-  const items = [];
-  for (const f of files) {
-    const item = await importPhotoFile(f, occasion);
-    if (item) items.push(item);
-  }
-  return items;
+  return importPhotoFilesBatch(files, occasion);
 });
 
 ipcMain.handle('photos:importFiles', async (_e, filePaths: string[], occasion: OccasionCategory) => {
-  const items = [];
-  for (const f of filePaths) {
-    const item = await importPhotoFile(f, occasion);
-    if (item) items.push(item);
-  }
-  return items;
+  return importPhotoFilesBatch(filePaths, occasion);
 });
 
 ipcMain.handle('templates:list', async () => {
