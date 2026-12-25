@@ -24,6 +24,7 @@ interface EasyAlbumBrowserProps {
   templates: AlbumTemplate[];
   selectedPhotoIds: Set<string>;
   photoUsageCount: Map<string, number>;
+  templateUsageSheets?: Map<string, number[]>;
   onTogglePhoto: (photoId: string) => void;
   onSelectUnusedPhotos: () => void;
   onClearPhotoSelection: () => void;
@@ -42,6 +43,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
   templates,
   selectedPhotoIds,
   photoUsageCount,
+  templateUsageSheets,
   onTogglePhoto,
   onSelectUnusedPhotos,
   onClearPhotoSelection,
@@ -491,10 +493,17 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                 }}
                 className="grid gap-3"
               >
-                {filteredTemplates.map((tpl) => (
+                {filteredTemplates.map((tpl) => {
+                  const usedSheets = templateUsageSheets?.get(tpl.id) || [];
+                  const usedCount = usedSheets.length;
+                  return (
                   <div
                     key={tpl.id}
-                    className="group overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 transition hover:border-amber-400 hover:shadow-lg"
+                    className={`group overflow-hidden rounded-lg border bg-zinc-900 transition hover:shadow-lg ${
+                      usedCount > 0
+                        ? 'border-rose-500/45 hover:border-rose-400'
+                        : 'border-zinc-800 hover:border-amber-400'
+                    }`}
                   >
                     <div className="relative bg-zinc-950 p-1">
                       <img
@@ -510,6 +519,14 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                       {tpl.source === 'market-psd' && (
                         <span className="absolute left-1.5 top-1.5 rounded bg-sky-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
                           MARKET PSD
+                        </span>
+                      )}
+                      {usedCount > 0 && (
+                        <span
+                          title={`Used in Sheet #${usedSheets.join(', #')}`}
+                          className="absolute bottom-1.5 left-1.5 rounded bg-rose-600/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
+                        >
+                          USED ×{usedCount} • #{usedSheets.join(', #')}
                         </span>
                       )}
                     </div>
@@ -568,7 +585,8 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

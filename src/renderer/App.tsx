@@ -122,6 +122,7 @@ export default function App() {
   const [templateOccasionFilter, setTemplateOccasionFilter] = useState<string>('All');
   const [templateSourceFilter, setTemplateSourceFilter] = useState<'all' | 'market-psd' | 'builtin'>('all');
   const [templateSlotFilter, setTemplateSlotFilter] = useState<string>('ALL');
+  const [templateUsageFilter, setTemplateUsageFilter] = useState<'all' | 'unused' | 'used'>('all');
   const [templateSearch, setTemplateSearch] = useState<string>('');
   const [photoOccasionFilter, setPhotoOccasionFilter] = useState<string>('All');
   const [showUnusedOnly, setShowUnusedOnly] = useState(false);
@@ -488,6 +489,18 @@ export default function App() {
       }
     }
     return counts;
+  }, [activeProject]);
+
+  // Usage tracker per PSD template across all sheets in the active client album
+  const templateUsageSheets = useMemo(() => {
+    const map = new Map<string, number[]>();
+    if (!activeProject) return map;
+    for (const s of activeProject.sheets) {
+      const list = map.get(s.templateId) || [];
+      list.push(s.sheetNumber);
+      map.set(s.templateId, list);
+    }
+    return map;
   }, [activeProject]);
 
   const updateSheet = useCallback(
@@ -1603,13 +1616,26 @@ export default function App() {
           return false;
         }
       }
+      if (templateUsageFilter !== 'all') {
+        const usedCount = (templateUsageSheets.get(t.id) || []).length;
+        if (templateUsageFilter === 'unused' && usedCount > 0) return false;
+        if (templateUsageFilter === 'used' && usedCount === 0) return false;
+      }
       if (q) {
         const hay = `${t.name} ${t.occasion} ${t.categoryLabel || ''} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [templates, templateOccasionFilter, templateSourceFilter, templateSlotFilter, templateSearch]);
+  }, [
+    templates,
+    templateOccasionFilter,
+    templateSourceFilter,
+    templateSlotFilter,
+    templateUsageFilter,
+    templateUsageSheets,
+    templateSearch,
+  ]);
 
   const filteredPhotos = useMemo(() => {
     if (!activeProject) return [];
@@ -2079,6 +2105,7 @@ export default function App() {
           templates={templates}
           selectedPhotoIds={selectedPhotoIds}
           photoUsageCount={photoUsageCount}
+          templateUsageSheets={templateUsageSheets}
           onTogglePhoto={(photoId) => {
             setSelectedPhotoIds((prev) => {
               const next = new Set(prev);
@@ -2112,6 +2139,7 @@ export default function App() {
           customCategories={customCategories}
           customFonts={customFonts}
           hasActiveSheet={!!activeSheet}
+          templateUsageSheets={templateUsageSheets}
           onAddCategory={(c) => void handleAddCustomCategory(c)}
           onOpenImportPsd={() => setIsMarketPsdOpen(true)}
           onImportPsdFolder={() => void handleImportPsdFolder()}
@@ -2243,6 +2271,18 @@ export default function App() {
                     ))}
                     <option value="9+">9+ Slots</option>
                   </select>
+                  <select
+                    value={templateUsageFilter}
+                    onChange={(e) =>
+                      setTemplateUsageFilter(e.target.value as 'all' | 'unused' | 'used')
+                    }
+                    title="Filter PSD templates by whether they are already used in this album"
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px]"
+                  >
+                    <option value="all">All Usage</option>
+                    <option value="unused">Unused Only</option>
+                    <option value="used">Used Only</option>
+                  </select>
                 </div>
                 {selectedTemplateIds.size > 0 && (
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
@@ -2275,13 +2315,17 @@ export default function App() {
                 {filteredTemplates.map((tpl) => {
                   const isChecked = selectedTemplateIds.has(tpl.id);
                   const isCurrent = activeSheet?.templateId === tpl.id;
+                  const usedSheets = templateUsageSheets.get(tpl.id) || [];
+                  const usedCount = usedSheets.length;
                   return (
                     <div
                       key={tpl.id}
                       className={`group rounded-xl border p-2 transition ${
                         isCurrent
                           ? 'border-amber-500 bg-amber-500/10'
-                          : 'border-zinc-800 bg-zinc-950/70 hover:border-zinc-700'
+                          : usedCount > 0
+                            ? 'border-rose-500/40 bg-zinc-950/70 hover:border-rose-400/70'
+                            : 'border-zinc-800 bg-zinc-950/70 hover:border-zinc-700'
                       }`}
                     >
                       <div className="relative overflow-hidden rounded-lg bg-zinc-900">
@@ -2292,6 +2336,14 @@ export default function App() {
                           decoding="async"
                           className="h-24 w-full object-contain"
                         />
+                        {usedCount > 0 && (
+                          <span
+                            title={`Used in Sheet #${usedSheets.join(', #')}`}
+                            className="absolute bottom-1.5 left-1.5 rounded bg-rose-600/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
+                          >
+                            USED ×{usedCount}
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -2325,8 +2377,13 @@ export default function App() {
                       <div className="mt-2 flex items-center justify-between gap-1">
                         <div className="min-w-0">
                           <div className="truncate text-xs font-medium text-zinc-100">{tpl.name}</div>
-                          <div className="text-[10px] text-zinc-500">
+                          <div className="truncate text-[10px] text-zinc-500">
                             {tpl.categoryLabel || tpl.occasion}
+                            {usedCount > 0 && (
+                              <span className="ml-1.5 text-rose-300">
+                                • Sheet #{usedSheets.join(', #')}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-0.5">

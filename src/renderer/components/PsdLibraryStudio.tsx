@@ -31,6 +31,7 @@ interface PsdLibraryStudioProps {
   customCategories: string[];
   customFonts: CustomFontItem[];
   hasActiveSheet: boolean;
+  templateUsageSheets?: Map<string, number[]>;
   onAddCategory: (category: string) => void;
   onOpenImportPsd: () => void;
   onImportPsdFolder: () => void;
@@ -59,6 +60,7 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
   customCategories,
   customFonts,
   hasActiveSheet,
+  templateUsageSheets,
   onAddCategory,
   onOpenImportPsd,
   onImportPsdFolder,
@@ -484,6 +486,8 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
               {filteredTemplates.map((tpl) => {
                 const isSelected = selectedTpl?.id === tpl.id;
                 const catValue = (tpl.categoryLabel || tpl.occasion).trim().toUpperCase();
+                const usedSheets = templateUsageSheets?.get(tpl.id) || [];
+                const usedCount = usedSheets.length;
                 return (
                   <div
                     key={tpl.id}
@@ -491,7 +495,9 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
                     className={`cursor-pointer rounded-xl border p-2 transition ${
                       isSelected
                         ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/30'
-                        : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
+                        : usedCount > 0
+                          ? 'border-rose-500/45 bg-zinc-900/60 hover:border-rose-400'
+                          : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
                     }`}
                   >
                     <div className="relative overflow-hidden rounded-lg bg-zinc-950 p-1">
@@ -504,6 +510,14 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
                       <span className="absolute right-1.5 top-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
                         {tpl.slots.length} slots
                       </span>
+                      {usedCount > 0 && (
+                        <span
+                          title={`Used in Sheet #${usedSheets.join(', #')}`}
+                          className="absolute bottom-1.5 left-1.5 rounded bg-rose-600/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
+                        >
+                          USED ×{usedCount} • #{usedSheets.join(', #')}
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-2 flex items-center justify-between gap-1">
