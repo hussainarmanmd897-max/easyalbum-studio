@@ -1659,6 +1659,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     onClick={() =>
                       onUpdateSheet(activeSheet.id, (s) => ({
                         ...s,
+                        psdTextSynced: true,
                         textOverlays: s.textOverlays.filter((t) => t.id !== txt.id),
                       }))
                     }

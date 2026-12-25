@@ -852,10 +852,18 @@ export default function App() {
 
   const handleDeleteTextOverlay = async (textId: string) => {
     if (!activeSheet) return;
-    await updateSheet(activeSheet.id, (s) => ({
-      ...s,
-      textOverlays: s.textOverlays.filter((t) => t.id !== textId),
-    }));
+    const current = activeProjectRef.current;
+    if (!current) return;
+    const nextSheets = current.sheets.map((s) =>
+      s.id === activeSheet.id
+        ? {
+            ...s,
+            psdTextSynced: true,
+            textOverlays: s.textOverlays.filter((t) => t.id !== textId),
+          }
+        : s
+    );
+    await persistProject({ ...current, sheets: nextSheets }, true, true);
     if (selectedTextId === textId) setSelectedTextId(null);
   };
 

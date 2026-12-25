@@ -425,7 +425,7 @@ async function drawTextOverlaysOnCanvas(
     ctx.textAlign = t.align || 'center';
     ctx.textBaseline = 'middle';
 
-    const maxWidth = (t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.85) * targetW;
+    const maxWidth = (t.boxWidth ? Math.max(0.15, t.boxWidth) : 0.88) * targetW;
     const paragraphs = (t.text || '').split(/\r?\n/);
     const lines: string[] = [];
     for (const para of paragraphs) {
@@ -433,13 +433,15 @@ async function drawTextOverlaysOnCanvas(
         lines.push('');
         continue;
       }
-      const words = para.split(/\s+/);
+      // Preserve exact runs of horizontal spaces (matches live preview white-space: pre-wrap)
+      const tokens = para.match(/\S+|[^\S\r\n]+/g) || [];
       let line = '';
-      for (const word of words) {
-        const testLine = line ? `${line} ${word}` : word;
-        if (ctx.measureText(testLine).width > maxWidth && line) {
-          lines.push(line);
-          line = word;
+      for (const token of tokens) {
+        const isSpace = /^\s+$/.test(token);
+        const testLine = line + token;
+        if (!isSpace && line && ctx.measureText(testLine).width > maxWidth) {
+          lines.push(line.replace(/\s+$/, ''));
+          line = token;
         } else {
           line = testLine;
         }
