@@ -77,6 +77,7 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
   const [rescanningAll, setRescanningAll] = useState(false);
   const [deduping, setDeduping] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [slotFilter, setSlotFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [newCatOpen, setNewCatOpen] = useState(false);
   const [newCatText, setNewCatText] = useState('');
@@ -117,13 +118,18 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
     return templates.filter((t) => {
       const catKey = (t.categoryLabel || t.occasion).trim().toUpperCase();
       if (categoryFilter !== 'ALL' && catKey !== categoryFilter) return false;
+      if (slotFilter !== 'ALL') {
+        if (slotFilter === '9+' ? t.slots.length < 9 : t.slots.length !== Number(slotFilter)) {
+          return false;
+        }
+      }
       if (q) {
         const hay = `${t.name} ${t.occasion} ${catKey} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [templates, categoryFilter, search]);
+  }, [templates, categoryFilter, slotFilter, search]);
 
   useEffect(() => {
     if (!selectedTplId && filteredTemplates.length > 0) {
@@ -424,6 +430,20 @@ export const PsdLibraryStudio: React.FC<PsdLibraryStudioProps> = ({
               {c.label}
             </button>
           ))}
+          <select
+            value={slotFilter}
+            onChange={(e) => setSlotFilter(e.target.value)}
+            title="Filter PSD templates by number of photo slots"
+            className="ml-auto rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-200 focus:border-amber-400 focus:outline-none"
+          >
+            <option value="ALL">All Slots</option>
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+              <option key={n} value={String(n)}>
+                {n} {n === 1 ? 'Slot' : 'Slots'}
+              </option>
+            ))}
+            <option value="9+">9+ Slots</option>
+          </select>
         </div>
 
         {customFonts.length > 0 && (

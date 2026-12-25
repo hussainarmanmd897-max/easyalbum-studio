@@ -60,6 +60,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
 
   const [sizeFilter, setSizeFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [slotFilter, setSlotFilter] = useState<string>('ALL');
   const [psdSearch, setPsdSearch] = useState<string>('');
   const [matchSlotCount, setMatchSlotCount] = useState<boolean>(false);
   const [psdZoom, setPsdZoom] = useState<number>(186);
@@ -110,6 +111,11 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
       if (sizeFilter !== 'ALL' && t.sizePresetId !== sizeFilter) return false;
       const cat = (t.categoryLabel || t.occasion).toUpperCase();
       if (categoryFilter !== 'ALL' && cat !== categoryFilter) return false;
+      if (slotFilter !== 'ALL') {
+        if (slotFilter === '9+' ? t.slots.length < 9 : t.slots.length !== Number(slotFilter)) {
+          return false;
+        }
+      }
       if (matchSlotCount && selectedPhotoIds.size > 0) {
         if (t.slots.length !== selectedPhotoIds.size) return false;
       }
@@ -119,7 +125,7 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
       }
       return true;
     });
-  }, [templates, sizeFilter, categoryFilter, psdSearch, matchSlotCount, selectedPhotoIds.size]);
+  }, [templates, sizeFilter, categoryFilter, slotFilter, psdSearch, matchSlotCount, selectedPhotoIds.size]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-zinc-950 lg:overflow-hidden">
@@ -364,6 +370,20 @@ export const EasyAlbumBrowser: React.FC<EasyAlbumBrowserProps> = ({
                 placeholder="Search PSDs by name or ceremony..."
                 className="w-44 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
               />
+              <select
+                value={slotFilter}
+                onChange={(e) => setSlotFilter(e.target.value)}
+                title="Filter PSD templates by number of photo slots"
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 focus:border-amber-400 focus:outline-none"
+              >
+                <option value="ALL">All Slots</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                  <option key={n} value={String(n)}>
+                    {n} {n === 1 ? 'Slot' : 'Slots'}
+                  </option>
+                ))}
+                <option value="9+">9+ Slots</option>
+              </select>
               <label
                 className="flex cursor-pointer items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 text-[11px]"
                 title="Automatically filter PSD templates matching the number of selected photos"

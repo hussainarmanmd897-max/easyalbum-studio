@@ -121,6 +121,7 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState<'canvas' | 'templates' | 'edit' | 'photos'>('canvas');
   const [templateOccasionFilter, setTemplateOccasionFilter] = useState<string>('All');
   const [templateSourceFilter, setTemplateSourceFilter] = useState<'all' | 'market-psd' | 'builtin'>('all');
+  const [templateSlotFilter, setTemplateSlotFilter] = useState<string>('ALL');
   const [templateSearch, setTemplateSearch] = useState<string>('');
   const [photoOccasionFilter, setPhotoOccasionFilter] = useState<string>('All');
   const [showUnusedOnly, setShowUnusedOnly] = useState(false);
@@ -1144,6 +1145,7 @@ export default function App() {
         setTemplates((prev) => [...res.imported, ...prev]);
         setTemplateOccasionFilter('All');
         setTemplateSourceFilter('all');
+        setTemplateSlotFilter('ALL');
         setLeftTab('templates');
       }
       notify(
@@ -1596,13 +1598,18 @@ export default function App() {
         if (!matchOcc && !matchLbl) return false;
       }
       if (templateSourceFilter !== 'all' && t.source !== templateSourceFilter) return false;
+      if (templateSlotFilter !== 'ALL') {
+        if (templateSlotFilter === '9+' ? t.slots.length < 9 : t.slots.length !== Number(templateSlotFilter)) {
+          return false;
+        }
+      }
       if (q) {
         const hay = `${t.name} ${t.occasion} ${t.categoryLabel || ''} ${t.slots.length} slots ${t.sizePresetId}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [templates, templateOccasionFilter, templateSourceFilter, templateSearch]);
+  }, [templates, templateOccasionFilter, templateSourceFilter, templateSlotFilter, templateSearch]);
 
   const filteredPhotos = useMemo(() => {
     if (!activeProject) return [];
@@ -2198,11 +2205,11 @@ export default function App() {
                   placeholder="Search templates & PSDs..."
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
                 />
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   <select
                     value={templateOccasionFilter}
                     onChange={(e) => setTemplateOccasionFilter(e.target.value)}
-                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px]"
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px]"
                   >
                     <option value="All">All Categories</option>
                     {Array.from(new Set([...OCCASION_CATEGORIES, ...customCategories])).map((occ) => (
@@ -2221,6 +2228,20 @@ export default function App() {
                     <option value="all">All Sources</option>
                     <option value="market-psd">Market PSD</option>
                     <option value="builtin">Built-in</option>
+                  </select>
+                  <select
+                    value={templateSlotFilter}
+                    onChange={(e) => setTemplateSlotFilter(e.target.value)}
+                    title="Filter PSD templates by number of photo slots"
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px]"
+                  >
+                    <option value="ALL">All Slots</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                      <option key={n} value={String(n)}>
+                        {n} {n === 1 ? 'Slot' : 'Slots'}
+                      </option>
+                    ))}
+                    <option value="9+">9+ Slots</option>
                   </select>
                 </div>
                 {selectedTemplateIds.size > 0 && (
