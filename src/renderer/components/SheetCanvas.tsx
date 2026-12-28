@@ -25,7 +25,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { applySpotHealsToImageData } from '../../shared/spotHeal';
-import { buildPhotoCssFilter } from '../../shared/photoEnhance';
+import { buildPhotoCssFilter, hasAdvancedAdjustments } from '../../shared/photoEnhance';
+import { GradedPhotoPreview } from './GradedPhotoPreview';
 import {
   buildHeartPolygonPoints,
   ResolvedSheetSlot,
@@ -1230,6 +1231,30 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                 }`}
               >
               {photo ? (
+                placement && hasAdvancedAdjustments(placement.adjustments) ? (
+                  <GradedPhotoPreview
+                    src={
+                      (placement.spotHeals?.length &&
+                        healedUrls[
+                          `${slot.id}:${placement.photoId}:${JSON.stringify(placement.spotHeals)}`
+                        ]) ||
+                      mediaUrl(photo.previewPath || photo.filePath, photo.previewPath ? undefined : 1400)
+                    }
+                    adjustments={placement.adjustments}
+                    style={imgStyle}
+                    className="pointer-events-none absolute select-none"
+                    onNaturalSize={(nw, nh) => {
+                      setNaturalSizes((prev) => {
+                        const cur = prev[photo.id];
+                        if (cur && cur.w === nw && cur.h === nh) return prev;
+                        return { ...prev, [photo.id]: { w: nw, h: nh } };
+                      });
+                      if ((nw < nh) !== (photo.width < photo.height) && onSyncPhotoDimensions) {
+                        onSyncPhotoDimensions(photo.id, photo.height, photo.width);
+                      }
+                    }}
+                  />
+                ) : (
                 <img
                   src={
                     (placement?.spotHeals?.length &&
@@ -1258,6 +1283,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                   style={imgStyle}
                   className="pointer-events-none absolute select-none"
                 />
+                )
               ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center gap-1 border border-dashed border-amber-400/50 bg-zinc-900/60 text-zinc-200 transition group-hover:border-amber-400 group-hover:bg-amber-500/10">
                   <ImagePlus className="h-6 w-6 text-amber-400" />

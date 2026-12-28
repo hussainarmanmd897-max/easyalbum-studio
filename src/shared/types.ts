@@ -244,6 +244,43 @@ export type ColorPreset =
 
 export type SkinSmoothLevel = 'none' | 'light' | 'medium' | 'heavy';
 
+export type HslColorChannel =
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'aqua'
+  | 'blue'
+  | 'purple'
+  | 'magenta';
+
+export interface HslChannelAdjust {
+  h?: number; // -100 to 100
+  s?: number; // -100 to 100
+  l?: number; // -100 to 100
+}
+
+export interface ToneCurveAdjust {
+  highlights?: number; // -100 to 100
+  lights?: number;     // -100 to 100
+  darks?: number;      // -100 to 100
+  shadows?: number;    // -100 to 100
+  fade?: number;       // 0 to 100
+}
+
+export interface ColorWheelAdjust {
+  h: number;  // 0 to 360
+  s: number;  // 0 to 100
+  l?: number; // -50 to 50
+}
+
+export interface ColorGradeAdjust {
+  shadows?: ColorWheelAdjust;
+  midtones?: ColorWheelAdjust;
+  highlights?: ColorWheelAdjust;
+  balance?: number; // -100 to 100
+}
+
 export interface PhotoAdjustments {
   brightness: number; // -50 to 50
   contrast: number;   // -50 to 50
@@ -251,10 +288,18 @@ export interface PhotoAdjustments {
   warmth: number;     // -50 to 50
   highlights?: number; // -50 to 50
   shadows?: number;    // -50 to 50
+  whites?: number;     // -50 to 50
+  blacks?: number;     // -50 to 50
+  dehaze?: number;     // -50 to 100
+  clarity?: number;    // -50 to 100
   vibrance?: number;   // -50 to 50
   tint?: number;       // -50 to 50
   sharpness?: number;  // 0 to 100
   vignette?: number;   // 0 to 100
+  grain?: number;      // 0 to 100
+  curve?: ToneCurveAdjust;
+  hsl?: Partial<Record<HslColorChannel, HslChannelAdjust>>;
+  colorGrade?: ColorGradeAdjust;
   preset: ColorPreset;
   skinSmooth?: SkinSmoothLevel;
   autoColor?: boolean;

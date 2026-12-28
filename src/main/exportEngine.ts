@@ -5,6 +5,10 @@ import { readPsd, writePsdBuffer, Layer, Psd } from 'ag-psd';
 import sharp from 'sharp';
 import { applySpotHealsToImageData } from '../shared/spotHeal';
 import {
+  applyAdjustmentsToPixelsShared,
+  hasAdvancedAdjustments,
+} from '../shared/photoEnhance';
+import {
   buildHeartPolygonPoints,
   fillLinearGradientForSheetGrade,
   resolveEffectiveSlots,
@@ -32,164 +36,7 @@ function applyAdjustmentsToPixels(
   data: Uint8ClampedArray,
   adj: PhotoAdjustments
 ): void {
-  const expGain = Math.max(0.15, 1 + adj.brightness / 100 + (adj.autoColor ? 0.04 : 0));
-  const expLift = adj.brightness > 0 ? (adj.brightness / 100) * 14 : 0;
-  const effContrast = adj.contrast + (adj.autoColor ? 9 : 0);
-  const cFactor = (259 * (effContrast * 2.55 + 255)) / (255 * (259 - effContrast * 2.55));
-  const sat = Math.max(0, 1 + adj.saturation / 100 + (adj.autoColor ? 0.06 : 0));
-  const warmth = adj.warmth * 0.6;
-  const tint = (adj.tint || 0) * 0.45;
-  const highlights = (adj.highlights || 0) / 100;
-  const shadows = (adj.shadows || 0) / 100;
-  const vibrance = (adj.vibrance || 0) / 100 + (adj.autoColor ? 0.06 : 0);
-
-  for (let i = 0; i < data.length; i += 4) {
-    let r = data[i];
-    let g = data[i + 1];
-    let bl = data[i + 2];
-
-    // Shadows & Highlights recovery/boost
-    if (shadows !== 0 || highlights !== 0) {
-      const lumNorm = (0.299 * r + 0.587 * g + 0.114 * bl) / 255;
-      const shadowWeight = Math.pow(1 - lumNorm, 2);
-      const highWeight = Math.pow(lumNorm, 2);
-      const delta = shadows * shadowWeight * 90 + highlights * highWeight * 90;
-      r += delta;
-      g += delta;
-      bl += delta;
-    }
-
-    // Multiplicative Exposure / Brightness + gentle lift (matches live Canvas CSS 1:1)
-    if (adj.brightness !== 0 || adj.autoColor) {
-      r = r * expGain + expLift;
-      g = g * expGain + expLift;
-      bl = bl * expGain + expLift;
-    }
-
-    // Contrast
-    r = cFactor * (r - 128) + 128;
-    g = cFactor * (g - 128) + 128;
-    bl = cFactor * (bl - 128) + 128;
-
-    // Saturation + Vibrance (boosts less-saturated tones without clipping skin)
-    const curLum = 0.299 * r + 0.587 * g + 0.114 * bl;
-    if (vibrance !== 0) {
-      const maxC = Math.max(r, g, bl);
-      const minC = Math.min(r, g, bl);
-      const amt = vibrance * (1 - Math.min(1, (maxC - minC) / 255));
-      r = curLum + (r - curLum) * (1 + amt);
-      g = curLum + (g - curLum) * (1 + amt);
-      bl = curLum + (bl - curLum) * (1 + amt);
-    }
-    if (sat !== 1) {
-      r = curLum + (r - curLum) * sat;
-      g = curLum + (g - curLum) * sat;
-      bl = curLum + (bl - curLum) * sat;
-    }
-
-    // Warmth & Tint
-    if (warmth !== 0) {
-      r += warmth;
-      bl -= warmth;
-    }
-    if (tint !== 0) {
-      g -= tint;
-      r += tint * 0.5;
-      bl += tint * 0.5;
-    }
-
-    // iPhone Photographic Looks + Pro Wedding LUT Presets
-    if (adj.preset === 'iphone-vivid') {
-      r *= 1.05;
-      g *= 1.05;
-      bl *= 1.05;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = 1.12 * (lum + (r - lum) * 1.24 - 128) + 128;
-      g = 1.12 * (lum + (g - lum) * 1.24 - 128) + 128;
-      bl = 1.12 * (lum + (bl - lum) * 1.24 - 128) + 128;
-    } else if (adj.preset === 'iphone-vivid-warm') {
-      r = r * 1.07 + 8;
-      g = g * 1.04 + 2;
-      bl = bl * 0.94 - 6;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = 1.1 * (lum + (r - lum) * 1.2 - 128) + 128;
-      g = 1.1 * (lum + (g - lum) * 1.2 - 128) + 128;
-      bl = 1.1 * (lum + (bl - lum) * 1.2 - 128) + 128;
-    } else if (adj.preset === 'iphone-vivid-cool') {
-      r = r * 0.98 - 2;
-      g = g * 1.04 + 2;
-      bl = bl * 1.1 + 10;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = 1.12 * (lum + (r - lum) * 1.18 - 128) + 128;
-      g = 1.12 * (lum + (g - lum) * 1.18 - 128) + 128;
-      bl = 1.12 * (lum + (bl - lum) * 1.18 - 128) + 128;
-    } else if (adj.preset === 'iphone-dramatic') {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = 1.26 * ((lum + (r - lum) * 0.86) * 0.95 - 128) + 128;
-      g = 1.26 * ((lum + (g - lum) * 0.86) * 0.95 - 128) + 128;
-      bl = 1.26 * ((lum + (bl - lum) * 0.86) * 0.95 - 128) + 128;
-    } else if (adj.preset === 'iphone-dramatic-warm') {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = 1.24 * ((lum + (r - lum) * 0.88) * 0.98 + 8 - 128) + 128;
-      g = 1.24 * ((lum + (g - lum) * 0.88) * 0.96 + 2 - 128) + 128;
-      bl = 1.24 * ((lum + (bl - lum) * 0.88) * 0.88 - 8 - 128) + 128;
-    } else if (adj.preset === 'iphone-silvertone') {
-      const gray = 1.2 * (0.299 * r + 0.587 * g + 0.114 * bl * 1.04 - 128) + 132;
-      r = gray;
-      g = gray;
-      bl = gray;
-    } else if (adj.preset === 'iphone-noir') {
-      const gray = 1.42 * ((0.299 * r + 0.587 * g + 0.114 * bl) * 0.9 - 128) + 124;
-      r = gray;
-      g = gray;
-      bl = gray;
-    } else if (adj.preset === 'bw') {
-      const gray = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = gray;
-      g = gray;
-      bl = gray;
-    } else if (adj.preset === 'sepia') {
-      const tr = 0.393 * r + 0.769 * g + 0.189 * bl;
-      const tg = 0.349 * r + 0.686 * g + 0.168 * bl;
-      const tb = 0.272 * r + 0.534 * g + 0.131 * bl;
-      r = tr;
-      g = tg;
-      bl = tb;
-    } else if (adj.preset === 'warm' || adj.preset === 'royal-warm') {
-      r += 16;
-      g += 6;
-      bl -= 14;
-    } else if (adj.preset === 'cinematic-gold') {
-      r = r * 1.06 + 8;
-      g = g * 1.02 + 2;
-      bl = bl * 0.92 - 6;
-    } else if (adj.preset === 'pastel-airy') {
-      r = r * 0.92 + 24;
-      g = g * 0.93 + 22;
-      bl = bl * 0.95 + 24;
-    } else if (adj.preset === 'moody') {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = lum + (r - lum) * 0.82;
-      g = lum + (g - lum) * 0.82;
-      bl = lum + (bl - lum) * 0.88;
-      r = 1.15 * (r - 128) + 122;
-      g = 1.15 * (g - 128) + 122;
-      bl = 1.15 * (bl - 128) + 124;
-    } else if (adj.preset === 'matte-film') {
-      r = r * 0.88 + 18;
-      g = g * 0.88 + 17;
-      bl = bl * 0.86 + 20;
-    } else if (adj.preset === 'vivid') {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      r = lum + (r - lum) * 1.25;
-      g = lum + (g - lum) * 1.25;
-      bl = lum + (bl - lum) * 1.25;
-    }
-
-    data[i] = Math.max(0, Math.min(255, r));
-    data[i + 1] = Math.max(0, Math.min(255, g));
-    data[i + 2] = Math.max(0, Math.min(255, bl));
-  }
+  applyAdjustmentsToPixelsShared(data, adj);
 }
 
 function drawVignetteOnCanvas(ctx: ReturnType<Canvas['getContext']>, w: number, h: number, vignettePct: number): void {
@@ -215,6 +62,7 @@ function hasNonDefaultAdjustments(adj: PhotoAdjustments): boolean {
     (adj.tint || 0) !== 0 ||
     (adj.sharpness || 0) > 0 ||
     (adj.vignette || 0) > 0 ||
+    hasAdvancedAdjustments(adj) ||
     adj.preset !== 'none' ||
     (adj.skinSmooth && adj.skinSmooth !== 'none') ||
     !!adj.autoColor

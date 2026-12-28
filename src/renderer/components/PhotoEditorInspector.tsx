@@ -127,6 +127,7 @@ const SHEET_GRADIENT_PRESETS: Array<{ label: string; patch: Partial<SheetColorGr
   },
 ];
 import { mediaUrl } from '../media';
+import { AdvancedColorPanel, LiveHistogram } from './AdvancedColorPanel';
 
 interface PhotoEditorInspectorProps {
   activeSheet: AlbumSheet | null;
@@ -406,6 +407,19 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </button>
                 </div>
 
+                {/* Live RGB Histogram (Photoshop Camera Raw style) */}
+                <LiveHistogram
+                  imageUrl={
+                    selectedPhoto
+                      ? mediaUrl(
+                          selectedPhoto.previewPath || selectedPhoto.filePath,
+                          selectedPhoto.previewPath ? undefined : 640
+                        )
+                      : undefined
+                  }
+                  adjustments={adj}
+                />
+
                 {/* Copy / Paste / Apply Sheet */}
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <button
@@ -577,12 +591,17 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                       ['contrast', 'Contrast', -50, 50],
                       ['highlights', 'Highlights', -50, 50],
                       ['shadows', 'Shadows', -50, 50],
-                      ['saturation', 'Saturation', -50, 50],
+                      ['whites', 'Whites', -50, 50],
+                      ['blacks', 'Blacks', -50, 50],
+                      ['dehaze', 'Dehaze', -50, 100],
+                      ['clarity', 'Clarity / Texture', -50, 100],
                       ['vibrance', 'Vibrance', -50, 50],
+                      ['saturation', 'Saturation', -50, 50],
                       ['warmth', 'Warmth (Temp)', -50, 50],
                       ['tint', 'Tint (Green/Magenta)', -50, 50],
-                      ['sharpness', 'Sharpness / Clarity', 0, 100],
+                      ['sharpness', 'Sharpness', 0, 100],
                       ['vignette', 'Vignette', 0, 100],
+                      ['grain', 'Film Grain', 0, 100],
                     ] as const
                   ).map(([key, label, min, max]) => {
                     const val = (adj[key] as number | undefined) ?? 0;
@@ -604,6 +623,9 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     );
                   })}
                 </div>
+
+                {/* Photoshop Camera Raw–Style Tone Curve, 8-Channel HSL Color Mixer & 3-Way Color Grading Wheels */}
+                <AdvancedColorPanel adjustments={adj} onChange={setAdj} />
               </>
             ) : (
               <div className="rounded-xl border border-dashed border-zinc-800 p-4 text-center text-[11px] text-zinc-500">
