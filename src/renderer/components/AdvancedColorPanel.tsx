@@ -65,8 +65,15 @@ export const LiveHistogram: React.FC<LiveHistogramProps> = ({ imageUrl, adjustme
     };
 
     if (srcImgRef.current && srcImgRef.current.url === imageUrl) {
-      computeFromBase(srcImgRef.current.data);
-      return;
+      const timer = window.setTimeout(() => {
+        if (!cancelled && srcImgRef.current) {
+          computeFromBase(srcImgRef.current.data);
+        }
+      }, 120);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
     }
 
     const img = new Image();
