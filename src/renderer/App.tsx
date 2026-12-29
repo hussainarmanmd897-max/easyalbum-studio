@@ -125,6 +125,24 @@ export default function App() {
   const [templateSlotFilter, setTemplateSlotFilter] = useState<string>('ALL');
   const [templateUsageFilter, setTemplateUsageFilter] = useState<'all' | 'unused' | 'used'>('all');
   const [templateSearch, setTemplateSearch] = useState<string>('');
+  const [visibleTemplateLimit, setVisibleTemplateLimit] = useState<number>(30);
+  const [visiblePhotoLimit, setVisiblePhotoLimit] = useState<number>(40);
+  const [isEditClientModalOpen, setIsEditClientModalOpen] = useState(false);
+  const [clientDraft, setClientDraft] = useState<{
+    name: string;
+    clientName: string;
+    occasion: OccasionCategory;
+    eventDate: string;
+    clientPhone: string;
+    notes: string;
+  }>({
+    name: '',
+    clientName: '',
+    occasion: 'Wedding',
+    eventDate: '',
+    clientPhone: '',
+    notes: '',
+  });
   const [photoOccasionFilter, setPhotoOccasionFilter] = useState<string>('All');
   const [showUnusedOnly, setShowUnusedOnly] = useState(false);
   const [importPhotoOccasion, setImportPhotoOccasion] = useState<OccasionCategory>('Wedding');
@@ -350,13 +368,51 @@ export default function App() {
   const handleOpenProject = (proj: AlbumProject) => {
     setHistoryPast([]);
     setHistoryFuture([]);
+    setVisibleTemplateLimit(30);
+    setVisiblePhotoLimit(40);
     setActiveProject(proj);
     setImportPhotoOccasion(proj.occasion);
     const first = proj.sheets[0];
     setActiveSheetId(first?.id || null);
     const tpl = first ? templatesById.get(first.templateId) : undefined;
     setSelectedSlotId(tpl?.slots[0]?.id || null);
+    setSelectedSlotIds([]);
     setSelectedPhotoIds(new Set());
+  };
+
+  const handleUpdateProjectInfo = async (
+    projectId: string,
+    patch: {
+      name: string;
+      clientName: string;
+      occasion: OccasionCategory;
+      eventDate?: string;
+      clientPhone?: string;
+      notes?: string;
+    }
+  ) => {
+    const target =
+      activeProject?.id === projectId
+        ? activeProject
+        : projects.find((p) => p.id === projectId);
+    if (!target) return;
+    const updated: AlbumProject = {
+      ...target,
+      name: patch.name,
+      clientName: patch.clientName,
+      occasion: patch.occasion,
+      eventDate: patch.eventDate,
+      clientPhone: patch.clientPhone,
+      notes: patch.notes,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await albumApi.saveProject(updated);
+    setProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+    if (activeProject?.id === saved.id) {
+      activeProjectRef.current = saved;
+      setActiveProject(saved);
+    }
+    notify(`Updated client info for "${saved.name}".`);
   };
 
   const handleDeleteProject = async (projectId: string) => {
@@ -1866,6 +1922,7 @@ export default function App() {
           onOpenProject={handleOpenProject}
           onCreateProject={handleCreateProject}
           onDeleteProject={handleDeleteProject}
+          onUpdateProjectInfo={(id, patch) => void handleUpdateProjectInfo(id, patch)}
           onOpenManual={() => setIsManualOpen(true)}
           authStatus={authStatus}
           onOpenAccessControl={() => setIsAccessModalOpen(true)}
@@ -1952,9 +2009,27 @@ export default function App() {
           </div>
 
           <div className="hidden xl:flex items-center gap-2 pl-1">
-            <span className="max-w-44 truncate text-xs font-semibold text-zinc-100">
-              {activeProject.name}
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setClientDraft({
+                  name: activeProject.name,
+                  clientName: activeProject.clientName || '',
+                  occasion: activeProject.occasion,
+                  eventDate: activeProject.eventDate || '',
+                  clientPhone: activeProject.clientPhone || '',
+                  notes: activeProject.notes || '',
+                });
+                setIsEditClientModalOpen(true);
+              }}
+              title="Click to edit album name, couple/client name, date & notes"
+              className="group flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 transition hover:bg-zinc-800"
+            >
+              <span className="max-w-44 truncate text-xs font-semibold text-zinc-100">
+                {activeProject.name}
+              </span>
+              <Pencil className="h-3 w-3 text-zinc-500 transition group-hover:text-amber-400" />
+            </button>
             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
               {activeProject.sizePreset.heightIn}×{activeProject.sizePreset.widthIn}
             </span>
@@ -2388,7 +2463,7 @@ export default function App() {
               </div>
 
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
-                {filteredTemplates.map((tpl) => {
+                {filteredTemplates.slice(0, visibleTemplateLimit).map((tpl) => {
                   const isChecked = selectedTemplateIds.has(tpl.id);
                   const isCurrent = activeSheet?.templateId === tpl.id;
                   const usedSheets = templateUsageSheets.get(tpl.id) || [];
@@ -2396,6 +2471,7 @@ export default function App() {
                   return (
                     <div
                       key={tpl.id}
+                      style={{ contentVisibility: 'auto', containIntrinsicSize: '180px' }}
                       className={`group rounded-xl border p-2 transition ${
                         isCurrent
                           ? 'border-amber-500 bg-amber-500/10'
@@ -2524,6 +2600,15 @@ export default function App() {
                     </div>
                   );
                 })}
+                {filteredTemplates.length > visibleTemplateLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleTemplateLimit((n) => n + 40)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 py-2 text-[11px] font-semibold text-amber-300 transition hover:border-amber-500 hover:bg-zinc-800"
+                  >
+                    Show More Templates ({filteredTemplates.length - visibleTemplateLimit} remaining)
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -3160,7 +3245,8 @@ export default function App() {
               wedding/occasion photos.
             </div>
           ) : (
-            filteredPhotos.map((photo) => {
+            <>
+            {filteredPhotos.slice(0, visiblePhotoLimit).map((photo) => {
               const isSelected = selectedPhotoIds.has(photo.id);
               const used = photoUsageCount.get(photo.id) || 0;
               return (
@@ -3241,7 +3327,20 @@ export default function App() {
                   </div>
                 </div>
               );
-            })
+            })}
+            {filteredPhotos.length > visiblePhotoLimit && (
+              <button
+                type="button"
+                onClick={() => setVisiblePhotoLimit((n) => n + 60)}
+                className="flex h-28 w-28 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-amber-500/50 bg-zinc-900/70 px-2 text-center text-[11px] font-semibold text-amber-300 transition hover:bg-amber-500/15"
+              >
+                <span>+{Math.min(60, filteredPhotos.length - visiblePhotoLimit)} More</span>
+                <span className="text-[9px] font-normal text-zinc-400">
+                  {filteredPhotos.length - visiblePhotoLimit} left
+                </span>
+              </button>
+            )}
+            </>
           )}
         </div>
       </section>
@@ -3476,6 +3575,137 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {isEditClientModalOpen && activeProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setIsEditClientModalOpen(false)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!clientDraft.name.trim()) return;
+              void handleUpdateProjectInfo(activeProject.id, {
+                name: clientDraft.name.trim(),
+                clientName: clientDraft.clientName.trim() || 'Client',
+                occasion: clientDraft.occasion,
+                eventDate: clientDraft.eventDate.trim() || undefined,
+                clientPhone: clientDraft.clientPhone.trim() || undefined,
+                notes: clientDraft.notes.trim() || undefined,
+              });
+              setIsEditClientModalOpen(false);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-zinc-100">Edit Client &amp; Album Info</h3>
+              <button
+                type="button"
+                onClick={() => setIsEditClientModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Album / Folder Name
+              </label>
+              <input
+                type="text"
+                required
+                value={clientDraft.name}
+                onChange={(e) => setClientDraft((d) => ({ ...d, name: e.target.value }))}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Couple / Client Name
+              </label>
+              <input
+                type="text"
+                value={clientDraft.clientName}
+                onChange={(e) => setClientDraft((d) => ({ ...d, clientName: e.target.value }))}
+                placeholder="e.g., Sagir & Muskan"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Occasion
+                </label>
+                <select
+                  value={clientDraft.occasion}
+                  onChange={(e) =>
+                    setClientDraft((d) => ({ ...d, occasion: e.target.value as OccasionCategory }))
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  {OCCASION_CATEGORIES.map((occ) => (
+                    <option key={occ} value={occ}>
+                      {occ}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Event Date
+                </label>
+                <input
+                  type="text"
+                  value={clientDraft.eventDate}
+                  onChange={(e) => setClientDraft((d) => ({ ...d, eventDate: e.target.value }))}
+                  placeholder="e.g., 24 Dec 2026"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Phone / WhatsApp
+              </label>
+              <input
+                type="text"
+                value={clientDraft.clientPhone}
+                onChange={(e) => setClientDraft((d) => ({ ...d, clientPhone: e.target.value }))}
+                placeholder="e.g., +91 98765 43210"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Notes (sheet count, cover style, etc.)
+              </label>
+              <textarea
+                rows={2}
+                value={clientDraft.notes}
+                onChange={(e) => setClientDraft((d) => ({ ...d, notes: e.target.value }))}
+                placeholder="Optional client instructions..."
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsEditClientModalOpen(false)}
+                className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400"
+              >
+                Save Client Info
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

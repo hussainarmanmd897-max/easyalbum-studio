@@ -409,6 +409,9 @@ export interface AlbumProject {
   name: string;
   clientName: string;
   occasion: OccasionCategory;
+  eventDate?: string;
+  clientPhone?: string;
+  notes?: string;
   sizePreset: AlbumSizePreset;
   photos: PhotoItem[];
   sheets: AlbumSheet[];

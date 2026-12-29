@@ -2,8 +2,11 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Calendar,
   FolderOpen,
   LogOut,
+  Pencil,
+  Phone,
   Plus,
   Shield,
   Sparkles,
@@ -32,6 +35,17 @@ interface ProjectDashboardProps {
     sizePreset: AlbumSizePreset;
   }) => void;
   onDeleteProject: (projectId: string) => void;
+  onUpdateProjectInfo?: (
+    projectId: string,
+    patch: {
+      name: string;
+      clientName: string;
+      occasion: OccasionCategory;
+      eventDate?: string;
+      clientPhone?: string;
+      notes?: string;
+    }
+  ) => void;
   onOpenManual?: () => void;
   authStatus?: AuthStatus | null;
   onOpenAccessControl?: () => void;
@@ -43,6 +57,7 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   onOpenProject,
   onCreateProject,
   onDeleteProject,
+  onUpdateProjectInfo,
   onOpenManual,
   authStatus,
   onOpenAccessControl,
@@ -57,6 +72,22 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
   const [customDpi, setCustomDpi] = useState(300);
   const [customSpread, setCustomSpread] = useState(true);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<AlbumProject | null>(null);
+  const [editingProject, setEditingProject] = useState<AlbumProject | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    name: string;
+    clientName: string;
+    occasion: OccasionCategory;
+    eventDate: string;
+    clientPhone: string;
+    notes: string;
+  }>({
+    name: '',
+    clientName: '',
+    occasion: 'Wedding',
+    eventDate: '',
+    clientPhone: '',
+    notes: '',
+  });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,15 +337,51 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
                             {p.name}
                           </h3>
                           <p className="text-xs text-zinc-400">{p.clientName}</p>
+                          {(p.eventDate || p.clientPhone) && (
+                            <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-zinc-500">
+                              {p.eventDate && (
+                                <span className="flex items-center gap-1">
+                                  <Calendar className="h-3 w-3" /> {p.eventDate}
+                                </span>
+                              )}
+                              {p.clientPhone && (
+                                <span className="flex items-center gap-1">
+                                  <Phone className="h-3 w-3" /> {p.clientPhone}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteProject(p)}
-                          title="Delete client folder / project"
-                          className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-red-500/15 hover:text-red-400 sm:opacity-0 sm:group-hover:opacity-100"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center gap-0.5">
+                          {onUpdateProjectInfo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProject(p);
+                                setEditDraft({
+                                  name: p.name,
+                                  clientName: p.clientName,
+                                  occasion: p.occasion,
+                                  eventDate: p.eventDate || '',
+                                  clientPhone: p.clientPhone || '',
+                                  notes: p.notes || '',
+                                });
+                              }}
+                              title="Edit client name, couple name & details"
+                              className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-amber-500/15 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteProject(p)}
+                            title="Delete client folder / project"
+                            className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-red-500/15 hover:text-red-400 sm:opacity-0 sm:group-hover:opacity-100"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="mt-4 flex flex-wrap gap-3 text-[11px] text-zinc-400">
@@ -414,6 +481,137 @@ export const ProjectDashboard: React.FC<ProjectDashboardProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {editingProject && onUpdateProjectInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setEditingProject(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!editDraft.name.trim()) return;
+              onUpdateProjectInfo(editingProject.id, {
+                name: editDraft.name.trim(),
+                clientName: editDraft.clientName.trim() || 'Client',
+                occasion: editDraft.occasion,
+                eventDate: editDraft.eventDate.trim() || undefined,
+                clientPhone: editDraft.clientPhone.trim() || undefined,
+                notes: editDraft.notes.trim() || undefined,
+              });
+              setEditingProject(null);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3 rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-zinc-100">Edit Client &amp; Album Info</h3>
+              <button
+                type="button"
+                onClick={() => setEditingProject(null)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Album / Folder Name
+              </label>
+              <input
+                type="text"
+                required
+                value={editDraft.name}
+                onChange={(e) => setEditDraft((d) => ({ ...d, name: e.target.value }))}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Couple / Client Name
+              </label>
+              <input
+                type="text"
+                value={editDraft.clientName}
+                onChange={(e) => setEditDraft((d) => ({ ...d, clientName: e.target.value }))}
+                placeholder="e.g., Sagir & Muskan"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Occasion
+                </label>
+                <select
+                  value={editDraft.occasion}
+                  onChange={(e) =>
+                    setEditDraft((d) => ({ ...d, occasion: e.target.value as OccasionCategory }))
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100"
+                >
+                  {OCCASION_CATEGORIES.map((occ) => (
+                    <option key={occ} value={occ}>
+                      {occ}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                  Event Date
+                </label>
+                <input
+                  type="text"
+                  value={editDraft.eventDate}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, eventDate: e.target.value }))}
+                  placeholder="e.g., 24 Dec 2026"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Phone / WhatsApp
+              </label>
+              <input
+                type="text"
+                value={editDraft.clientPhone}
+                onChange={(e) => setEditDraft((d) => ({ ...d, clientPhone: e.target.value }))}
+                placeholder="e.g., +91 98765 43210"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Notes (sheet count, cover style, etc.)
+              </label>
+              <textarea
+                rows={2}
+                value={editDraft.notes}
+                onChange={(e) => setEditDraft((d) => ({ ...d, notes: e.target.value }))}
+                placeholder="Optional client instructions..."
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingProject(null)}
+                className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400"
+              >
+                Save Client Info
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
