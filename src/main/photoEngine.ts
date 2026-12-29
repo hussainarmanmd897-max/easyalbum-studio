@@ -74,8 +74,8 @@ export async function importPhotoFile(
   const height = isExifSwapped ? rawW : rawH;
 
   if (!hasPreview) {
-    // Decode the full-resolution camera file ONCE into the 1400px preview buffer,
-    // then generate the 420px thumbnail from that tiny buffer (2–3× faster than decoding twice!).
+    // Decode the full-resolution camera file ONCE into the 1400px high-quality preview buffer
+    // (quality 94 + 4:4:4 chroma subsampling eliminates banding/lining on yellows, reds & skin tones).
     const previewBuf = await sharp(filePath, { failOn: 'none' })
       .rotate()
       .resize(1400, 1400, {
@@ -83,7 +83,7 @@ export async function importPhotoFile(
         withoutEnlargement: true,
         fastShrinkOnLoad: true,
       })
-      .jpeg({ quality: 84, mozjpeg: false })
+      .jpeg({ quality: 94, chromaSubsampling: '4:4:4', mozjpeg: false })
       .toBuffer();
 
     const tasks: Promise<unknown>[] = [fs.promises.writeFile(previewPath, previewBuf)];
@@ -91,7 +91,7 @@ export async function importPhotoFile(
       tasks.push(
         sharp(previewBuf)
           .resize(420, 420, { fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 80, mozjpeg: false })
+          .jpeg({ quality: 86, chromaSubsampling: '4:4:4', mozjpeg: false })
           .toFile(thumbPath)
       );
     }
@@ -100,7 +100,7 @@ export async function importPhotoFile(
     // Derive missing thumbnail from the existing 1400px preview instead of the huge raw photo
     await sharp(previewPath)
       .resize(420, 420, { fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: 80, mozjpeg: false })
+      .jpeg({ quality: 86, chromaSubsampling: '4:4:4', mozjpeg: false })
       .toFile(thumbPath);
   }
 

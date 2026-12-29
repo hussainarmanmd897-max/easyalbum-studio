@@ -140,10 +140,149 @@ export function hasAdvancedAdjustments(adj: PhotoAdjustments): boolean {
     (adj.dehaze || 0) !== 0 ||
     (adj.clarity || 0) !== 0 ||
     (adj.grain || 0) > 0 ||
+    (!!adj.skinSmooth && adj.skinSmooth !== 'none') ||
     hasCurveAdjustments(adj.curve) ||
     hasHslAdjustments(adj) ||
     hasColorGradeAdjustments(adj)
   );
+}
+
+/**
+ * Computes a soft, feathered skin-tone probability (0..1) in YCbCr color space.
+ * Accurately targets face & skin tones while sparing hair, glasses, eyes, and bright yellow/red fabrics.
+ */
+export function computeSkinMaskWeight(r: number, g: number, b: number): number {
+  const y = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (y < 38 || y > 248) return 0;
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+
+  // Center of natural skin cluster in YCbCr (covers light to deep Indian & global skin tones)
+  const cbCenter = 104;
+  const crCenter = 152;
+  const cbRad = 26;
+  const crRad = 24;
+  const normDist = Math.hypot((cb - cbCenter) / cbRad, (cr - crCenter) / crRad);
+  if (normDist >= 1.25) return 0;
+
+  // Smooth feathered falloff (no hard seam around face, jawline, or yellow haldi background)
+  const w = Math.max(0, Math.min(1, (1.25 - normDist) / 0.65));
+  return w * w * (3 - 2 * w);
+}
+
+/**
+ * Fast edge-preserving bilateral-style skin smoothing for live preview canvas.
+ * Smooths pores, blemishes, and compression noise on faces while keeping eyes, brows, lips,
+ * glasses, and hair razor sharp.
+ */
+export function applySkinSmoothToPixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  level: 'light' | 'medium' | 'heavy'
+): void {
+  const strength = level === 'heavy' ? 0.82 : level === 'medium' ? 0.62 : 0.4;
+  const radius = level === 'heavy' ? 4 : level === 'medium' ? 3 : 2;
+  const edgeThreshold = level === 'heavy' ? 42 : level === 'medium' ? 34 : 26;
+
+  // Two-pass separable box blur into a temp buffer (O(W*H), very fast on preview canvases)
+  const len = width * height * 4;
+  const horiz = new Uint8ClampedArray(len);
+  const blur = new Uint8ClampedArray(len);
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width * 4;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let cnt = 0;
+    for (let x = 0; x < Math.min(radius, width); x++) {
+      const idx = rowOff + x * 4;
+      sumR += data[idx];
+      sumG += data[idx + 1];
+      sumB += data[idx + 2];
+      cnt++;
+    }
+    for (let x = 0; x < width; x++) {
+      const addX = x + radius;
+      if (addX < width) {
+        const idx = rowOff + addX * 4;
+        sumR += data[idx];
+        sumG += data[idx + 1];
+        sumB += data[idx + 2];
+        cnt++;
+      }
+      const remX = x - radius - 1;
+      if (remX >= 0) {
+        const idx = rowOff + remX * 4;
+        sumR -= data[idx];
+        sumG -= data[idx + 1];
+        sumB -= data[idx + 2];
+        cnt--;
+      }
+      const out = rowOff + x * 4;
+      horiz[out] = sumR / cnt;
+      horiz[out + 1] = sumG / cnt;
+      horiz[out + 2] = sumB / cnt;
+      horiz[out + 3] = data[out + 3];
+    }
+  }
+
+  for (let x = 0; x < width; x++) {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let cnt = 0;
+    for (let y = 0; y < Math.min(radius, height); y++) {
+      const idx = (y * width + x) * 4;
+      sumR += horiz[idx];
+      sumG += horiz[idx + 1];
+      sumB += horiz[idx + 2];
+      cnt++;
+    }
+    for (let y = 0; y < height; y++) {
+      const addY = y + radius;
+      if (addY < height) {
+        const idx = (addY * width + x) * 4;
+        sumR += horiz[idx];
+        sumG += horiz[idx + 1];
+        sumB += horiz[idx + 2];
+        cnt++;
+      }
+      const remY = y - radius - 1;
+      if (remY >= 0) {
+        const idx = (remY * width + x) * 4;
+        sumR -= horiz[idx];
+        sumG -= horiz[idx + 1];
+        sumB -= horiz[idx + 2];
+        cnt--;
+      }
+      const out = (y * width + x) * 4;
+      blur[out] = sumR / cnt;
+      blur[out + 1] = sumG / cnt;
+      blur[out + 2] = sumB / cnt;
+      blur[out + 3] = horiz[out + 3];
+    }
+  }
+
+  for (let i = 0; i < len; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const skinW = computeSkinMaskWeight(r, g, b);
+    if (skinW <= 0) continue;
+
+    const br = blur[i];
+    const bg = blur[i + 1];
+    const bb = blur[i + 2];
+    const diff = (Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb)) / 3;
+    const edgeFade = Math.max(0, 1 - diff / edgeThreshold);
+    const alpha = strength * skinW * edgeFade;
+    if (alpha <= 0.005) continue;
+    data[i] = Math.round(r * (1 - alpha) + br * alpha);
+    data[i + 1] = Math.round(g * (1 - alpha) + bg * alpha);
+    data[i + 2] = Math.round(b * (1 - alpha) + bb * alpha);
+  }
 }
 
 /**
@@ -480,9 +619,13 @@ export function applyAdjustmentsToPixelsShared(
       r = lum + (r - lum) * 1.25; g = lum + (g - lum) * 1.25; bl = lum + (bl - lum) * 1.25;
     }
 
-    // 12. Film Grain (subtle deterministic noise — zero flicker)
+    // 12. Film Grain (proper integer hash — organic texture with zero vertical lining)
     if (grainAmt > 0) {
-      const n = ((Math.sin(i * 12.9898 + 78.233) * 43758.5453) % 1) * 2 - 1;
+      let h = (i >> 2) + 0x9e3779b9;
+      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+      h ^= h >>> 16;
+      const n = ((h & 0xffff) / 32767.5) - 1;
       const gDelta = n * grainAmt;
       r += gDelta; g += gDelta; bl += gDelta;
     }

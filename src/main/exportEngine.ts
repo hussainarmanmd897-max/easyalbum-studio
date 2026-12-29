@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import { applySpotHealsToImageData } from '../shared/spotHeal';
 import {
   applyAdjustmentsToPixelsShared,
+  computeSkinMaskWeight,
   hasAdvancedAdjustments,
 } from '../shared/photoEnhance';
 import {
@@ -78,31 +79,21 @@ function applySkinSmoothBlend(
     const r = sharpData[i];
     const g = sharpData[i + 1];
     const b = sharpData[i + 2];
-    // Natural skin hue heuristic (covers wide range of skin tones)
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const isSkin =
-      r > 75 &&
-      g > 35 &&
-      b > 20 &&
-      r > g &&
-      r > b &&
-      maxC - minC > 15 &&
-      Math.abs(r - g) > 12;
+    const skinW = computeSkinMaskWeight(r, g, b);
+    if (skinW <= 0) continue;
 
-    if (isSkin) {
-      // Preserve fine edges (eyes/eyebrows/lashes) by reducing blend if pixel differs sharply
-      const diff =
-        (Math.abs(r - blurredData[i]) +
-          Math.abs(g - blurredData[i + 1]) +
-          Math.abs(b - blurredData[i + 2])) /
-        3;
-      const edgeFade = Math.max(0, 1 - diff / 38);
-      const alpha = strength * edgeFade;
-      sharpData[i] = Math.round(r * (1 - alpha) + blurredData[i] * alpha);
-      sharpData[i + 1] = Math.round(g * (1 - alpha) + blurredData[i + 1] * alpha);
-      sharpData[i + 2] = Math.round(b * (1 - alpha) + blurredData[i + 2] * alpha);
-    }
+    // Preserve fine edges (eyes/eyebrows/lashes/glasses) while smoothing pores & banding
+    const diff =
+      (Math.abs(r - blurredData[i]) +
+        Math.abs(g - blurredData[i + 1]) +
+        Math.abs(b - blurredData[i + 2])) /
+      3;
+    const edgeFade = Math.max(0, 1 - diff / 42);
+    const alpha = strength * skinW * edgeFade;
+    if (alpha <= 0.005) continue;
+    sharpData[i] = Math.round(r * (1 - alpha) + blurredData[i] * alpha);
+    sharpData[i + 1] = Math.round(g * (1 - alpha) + blurredData[i + 1] * alpha);
+    sharpData[i + 2] = Math.round(b * (1 - alpha) + blurredData[i + 2] * alpha);
   }
 }
 
@@ -182,8 +173,8 @@ async function renderPlacedPhotoCanvas(
   if (hasNonDefaultAdjustments(placement.adjustments)) {
     const smoothLevel = placement.adjustments.skinSmooth || 'none';
     if (smoothLevel !== 'none') {
-      const sigma = smoothLevel === 'heavy' ? 6 : smoothLevel === 'medium' ? 4 : 2.5;
-      const strength = smoothLevel === 'heavy' ? 0.68 : smoothLevel === 'medium' ? 0.45 : 0.25;
+      const sigma = smoothLevel === 'heavy' ? 7.5 : smoothLevel === 'medium' ? 5.0 : 3.2;
+      const strength = smoothLevel === 'heavy' ? 0.8 : smoothLevel === 'medium' ? 0.6 : 0.38;
       const blurredBuf = await sharp(slotCanvas.toBuffer('image/png')).blur(sigma).png().toBuffer();
       const blurredImg = await loadImage(blurredBuf);
       const bCanvas = createCanvas(w, h);
@@ -368,8 +359,8 @@ async function renderFullBleedPsdPhotoLayer(
   if (hasNonDefaultAdjustments(placement.adjustments)) {
     const smoothLevel = placement.adjustments.skinSmooth || 'none';
     if (smoothLevel !== 'none') {
-      const sigma = smoothLevel === 'heavy' ? 6 : smoothLevel === 'medium' ? 4 : 2.5;
-      const strength = smoothLevel === 'heavy' ? 0.68 : smoothLevel === 'medium' ? 0.45 : 0.25;
+      const sigma = smoothLevel === 'heavy' ? 7.5 : smoothLevel === 'medium' ? 5.0 : 3.2;
+      const strength = smoothLevel === 'heavy' ? 0.8 : smoothLevel === 'medium' ? 0.6 : 0.38;
       const blurredBuf = await sharp(layerCanvas.toBuffer('image/png')).blur(sigma).png().toBuffer();
       const blurredImg = await loadImage(blurredBuf);
       const bCanvas = createCanvas(boxW, boxH);

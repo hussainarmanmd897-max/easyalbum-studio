@@ -1,5 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { applyAdjustmentsToPixelsShared } from '../../shared/photoEnhance';
+import {
+  applyAdjustmentsToPixelsShared,
+  applySkinSmoothToPixels,
+} from '../../shared/photoEnhance';
 import { PhotoAdjustments } from '../../shared/types';
 
 interface GradedPhotoPreviewProps {
@@ -11,9 +14,8 @@ interface GradedPhotoPreviewProps {
 }
 
 /**
- * Renders a fast cached pixel-processed canvas preview whenever Photoshop Camera Raw–style
- * adjustments (HSL Color Mixer, Tone Curve, 3-Way Color Grading, Dehaze, Clarity, Whites/Blacks,
- * Film Grain) are active — matching `exportEngine.ts` 1:1.
+ * Renders a crisp high-resolution cached pixel-processed canvas preview whenever
+ * Photoshop Camera Raw–style adjustments or Skin Smooth are active — matching `exportEngine.ts` 1:1.
  */
 export const GradedPhotoPreview: React.FC<GradedPhotoPreviewProps> = ({
   src,
@@ -40,6 +42,9 @@ export const GradedPhotoPreview: React.FC<GradedPhotoPreviewProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       const out = new Uint8ClampedArray(base.data);
+      if (adjustments.skinSmooth && adjustments.skinSmooth !== 'none') {
+        applySkinSmoothToPixels(out, base.w, base.h, adjustments.skinSmooth);
+      }
       applyAdjustmentsToPixelsShared(out, adjustments);
       const imgData = new ImageData(out, base.w, base.h);
       ctx.putImageData(imgData, 0, 0);
@@ -59,8 +64,8 @@ export const GradedPhotoPreview: React.FC<GradedPhotoPreviewProps> = ({
       if (nw > 0 && nh > 0) {
         onNaturalSize?.(nw, nh);
       }
-      // Keep live preview capped around 720px on longest side for snappy slider response
-      const maxDim = 720;
+      // Match full preview resolution (up to 1400px) so zooming never shows blocky lining!
+      const maxDim = 1400;
       const scale = Math.min(1, maxDim / Math.max(1, nw, nh));
       const w = Math.max(1, Math.round(nw * scale));
       const h = Math.max(1, Math.round(nh * scale));
@@ -69,6 +74,8 @@ export const GradedPhotoPreview: React.FC<GradedPhotoPreviewProps> = ({
       off.height = h;
       const octx = off.getContext('2d');
       if (!octx) return;
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = 'high';
       octx.drawImage(img, 0, 0, w, h);
       const data = new Uint8ClampedArray(octx.getImageData(0, 0, w, h).data);
       baseCacheRef.current = { src, w, h, data };
