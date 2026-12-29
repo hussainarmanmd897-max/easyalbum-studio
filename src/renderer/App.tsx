@@ -97,6 +97,7 @@ export default function App() {
   const [templates, setTemplates] = useState<AlbumTemplate[]>([]);
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
+  const [selectedSlotIds, setSelectedSlotIds] = useState<string[]>([]);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [designUnlocked, setDesignUnlocked] = useState<boolean>(false);
@@ -714,6 +715,81 @@ export default function App() {
       };
     });
     setSelectedSlotId(slotId);
+  };
+
+  const handleSelectSlot = useCallback((slotId: string | null, multi = false) => {
+    if (!slotId) {
+      setSelectedSlotId(null);
+      setSelectedSlotIds([]);
+      return;
+    }
+    setSelectedTextId(null);
+    setSelectedElementId(null);
+    if (!multi) {
+      setSelectedSlotId(slotId);
+      setSelectedSlotIds([slotId]);
+      return;
+    }
+    setSelectedSlotIds((prev) => {
+      const base = prev.length > 0 ? prev : selectedSlotId ? [selectedSlotId] : [];
+      if (base.includes(slotId)) {
+        const next = base.filter((id) => id !== slotId);
+        if (next.length === 0) {
+          setSelectedSlotId(null);
+        } else if (selectedSlotId === slotId) {
+          setSelectedSlotId(next[next.length - 1]);
+        }
+        return next;
+      }
+      setSelectedSlotId(slotId);
+      return [...base, slotId];
+    });
+  }, [selectedSlotId]);
+
+  const handleApplyAdjustmentsPatchToSlots = async (
+    slotIds: string[],
+    patch: Partial<PhotoAdjustments>
+  ) => {
+    if (!activeSheet || slotIds.length === 0) return;
+    await updateSheet(activeSheet.id, (s) => {
+      const nextPlacements = { ...s.placements };
+      for (const sid of slotIds) {
+        const cur = nextPlacements[sid];
+        if (!cur) continue;
+        const base = cur.adjustments || DEFAULT_ADJUSTMENTS;
+        const merged: PhotoAdjustments = { ...base, ...patch };
+        // Deep-merge nested Photoshop Camera Raw structures unless explicitly reset to undefined
+        if ('hsl' in patch) {
+          merged.hsl =
+            patch.hsl === undefined
+              ? undefined
+              : {
+                  ...(base.hsl || {}),
+                  ...patch.hsl,
+                };
+        }
+        if ('curve' in patch) {
+          merged.curve =
+            patch.curve === undefined
+              ? undefined
+              : {
+                  ...(base.curve || {}),
+                  ...patch.curve,
+                };
+        }
+        if ('colorGrade' in patch) {
+          merged.colorGrade =
+            patch.colorGrade === undefined
+              ? undefined
+              : {
+                  ...(base.colorGrade || {}),
+                  ...patch.colorGrade,
+                };
+        }
+        nextPlacements[sid] = { ...cur, adjustments: merged };
+      }
+      return { ...s, placements: nextPlacements };
+    });
   };
 
   const handleUpdatePlacement = async (slotId: string, patch: Partial<SlotPlacement>) => {
@@ -2845,6 +2921,7 @@ export default function App() {
                 sheet={activeSheet}
                 template={activeTemplate}
                 selectedSlotId={selectedSlotId}
+                selectedSlotIds={selectedSlotIds}
                 selectedTextId={selectedTextId}
                 selectedElementId={selectedElementId}
                 designUnlocked={designUnlocked}
@@ -2855,13 +2932,7 @@ export default function App() {
                 onCreateTextAtBox={(patch) => {
                   void handleAddTextOverlay(patch.text, patch);
                 }}
-                onSelectSlot={(id) => {
-                  setSelectedSlotId(id);
-                  if (id) {
-                    setSelectedTextId(null);
-                    setSelectedElementId(null);
-                  }
-                }}
+                onSelectSlot={handleSelectSlot}
                 onSelectText={(id) => {
                   setSelectedTextId(id);
                   if (id) {
@@ -2913,6 +2984,7 @@ export default function App() {
           activeSheet={activeSheet}
           activeTemplate={activeTemplate}
           selectedSlotId={selectedSlotId}
+          selectedSlotIds={selectedSlotIds}
           selectedTextId={selectedTextId}
           selectedElementId={selectedElementId}
           selectedPlacement={selectedPlacement}
@@ -2923,16 +2995,24 @@ export default function App() {
             notify('Copied photo edits! Select another frame and click Paste.');
           }}
           onUpdatePlacement={handleUpdatePlacement}
+          onApplyAdjustmentsPatchToSlots={(sids, patch) =>
+            void handleApplyAdjustmentsPatchToSlots(sids, patch)
+          }
+          onToggleSlotSelection={(sid) => handleSelectSlot(sid, true)}
+          onSelectAllFilledSlots={() => {
+            if (!activeSheet) return;
+            const filled = Object.values(activeSheet.placements)
+              .filter((p) => !!p.photoId)
+              .map((p) => p.slotId);
+            if (filled.length > 0) {
+              setSelectedSlotIds(filled);
+              setSelectedSlotId(filled[0]);
+            }
+          }}
           onUpdateSlotOverride={(sid, patch) => void handleUpdateSlotOverride(sid, patch)}
           onDeleteOrHideSlot={(sid) => void handleDeleteOrHideSlot(sid)}
           onAddExtraSlot={(preset) => void handleAddExtraSlot(preset)}
-          onSelectSlot={(id) => {
-            setSelectedSlotId(id);
-            if (id) {
-              setSelectedElementId(null);
-              setSelectedTextId(null);
-            }
-          }}
+          onSelectSlot={(id) => handleSelectSlot(id, false)}
           onSelectElement={(id) => {
             setSelectedElementId(id);
             if (id) {

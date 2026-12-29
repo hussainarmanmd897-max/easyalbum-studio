@@ -133,6 +133,7 @@ interface PhotoEditorInspectorProps {
   activeSheet: AlbumSheet | null;
   activeTemplate?: AlbumTemplate;
   selectedSlotId: string | null;
+  selectedSlotIds?: string[];
   selectedTextId?: string | null;
   selectedElementId?: string | null;
   selectedPlacement: SlotPlacement | undefined;
@@ -140,6 +141,9 @@ interface PhotoEditorInspectorProps {
   copiedAdjustments: PhotoAdjustments | null;
   onCopyAdjustments: (adj: PhotoAdjustments) => void;
   onUpdatePlacement: (slotId: string, patch: Partial<SlotPlacement>) => void;
+  onApplyAdjustmentsPatchToSlots?: (slotIds: string[], patch: Partial<PhotoAdjustments>) => void;
+  onToggleSlotSelection?: (slotId: string) => void;
+  onSelectAllFilledSlots?: () => void;
   onUpdateSlotOverride?: (slotId: string, patch: Partial<SlotTransformOverride>) => void;
   onDeleteOrHideSlot?: (slotId: string) => void;
   onAddExtraSlot?: (shapePreset: 'rect' | 'rounded' | 'circle') => void;
@@ -184,6 +188,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   activeSheet,
   activeTemplate,
   selectedSlotId,
+  selectedSlotIds = [],
   selectedTextId,
   selectedElementId,
   selectedPlacement,
@@ -191,6 +196,9 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   copiedAdjustments,
   onCopyAdjustments,
   onUpdatePlacement,
+  onApplyAdjustmentsPatchToSlots,
+  onToggleSlotSelection,
+  onSelectAllFilledSlots,
   onUpdateSlotOverride,
   onDeleteOrHideSlot,
   onAddExtraSlot,
@@ -240,8 +248,21 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
       ? activeSheet.elements.find((e) => e.id === selectedElementId)
       : undefined;
 
+  const filledSlots = effectiveSlots.filter((s) => !!activeSheet?.placements[s.id]?.photoId);
+  const activeMultiIds =
+    selectedSlotIds.length > 0
+      ? selectedSlotIds.filter((id) => !!activeSheet?.placements[id]?.photoId)
+      : selectedSlotId
+      ? [selectedSlotId]
+      : [];
+  const isMultiMode = activeMultiIds.length > 1;
+
   const setAdj = (patch: Partial<PhotoAdjustments>) => {
     if (!selectedSlotId) return;
+    if (isMultiMode && onApplyAdjustmentsPatchToSlots) {
+      onApplyAdjustmentsPatchToSlots(activeMultiIds, patch);
+      return;
+    }
     onUpdatePlacement(selectedSlotId, {
       adjustments: { ...adj, ...patch },
     });
@@ -406,6 +427,67 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+
+                {/* Multi-Photo Simultaneous Editing Bar (Shift+Click on sheet OR tap pills below) */}
+                {filledSlots.length > 1 && onToggleSlotSelection && (
+                  <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span
+                        className={`font-semibold ${
+                          isMultiMode ? 'text-sky-300' : 'text-zinc-400'
+                        }`}
+                      >
+                        {isMultiMode
+                          ? `Editing ${activeMultiIds.length} photos together`
+                          : 'Edit multiple photos (Shift+Click or tap):'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {onSelectAllFilledSlots && activeMultiIds.length < filledSlots.length && (
+                          <button
+                            type="button"
+                            onClick={onSelectAllFilledSlots}
+                            className="text-sky-400 underline hover:text-sky-300"
+                          >
+                            All
+                          </button>
+                        )}
+                        {isMultiMode && onSelectSlot && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectSlot(selectedSlotId)}
+                            className="text-zinc-400 underline hover:text-zinc-200"
+                          >
+                            Only #{effectiveSlots.findIndex((s) => s.id === selectedSlotId) + 1}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {filledSlots.map((slotItem) => {
+                        const frameNum = effectiveSlots.findIndex((s) => s.id === slotItem.id) + 1;
+                        const isInMulti = activeMultiIds.includes(slotItem.id);
+                        const isPrimary = slotItem.id === selectedSlotId;
+                        return (
+                          <button
+                            key={slotItem.id}
+                            type="button"
+                            onClick={() => onToggleSlotSelection(slotItem.id)}
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                              isPrimary
+                                ? 'bg-amber-500 text-zinc-950'
+                                : isInMulti
+                                ? 'bg-sky-500 text-white'
+                                : 'bg-zinc-900 text-zinc-400 ring-1 ring-zinc-700 hover:text-zinc-200'
+                            }`}
+                            title="Toggle this photo for simultaneous editing"
+                          >
+                            {isInMulti ? '✓ ' : ''}#{frameNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Live RGB Histogram (Photoshop Camera Raw style) */}
                 <LiveHistogram

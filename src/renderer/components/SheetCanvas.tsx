@@ -52,6 +52,7 @@ interface SheetCanvasProps {
   sheet: AlbumSheet;
   template: AlbumTemplate | undefined;
   selectedSlotId: string | null;
+  selectedSlotIds?: string[];
   selectedTextId?: string | null;
   selectedElementId?: string | null;
   designUnlocked?: boolean;
@@ -60,7 +61,7 @@ interface SheetCanvasProps {
   replaceBoxMode?: boolean;
   onCancelReplaceBox?: () => void;
   onCreateTextAtBox?: (patch: Partial<TextOverlay>) => void;
-  onSelectSlot: (slotId: string | null) => void;
+  onSelectSlot: (slotId: string | null, multi?: boolean) => void;
   onSelectText?: (textId: string | null) => void;
   onSelectElement?: (elementId: string | null) => void;
   onPickPhotoForSlot: (slotId: string) => void;
@@ -157,6 +158,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
   sheet,
   template,
   selectedSlotId,
+  selectedSlotIds = [],
   selectedTextId,
   selectedElementId,
   designUnlocked = true,
@@ -521,8 +523,9 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     slotPxH: number
   ) => {
     e.stopPropagation();
-    onSelectSlot(slotId);
-    if (!placement?.photoId) return;
+    const isMultiKey = e.shiftKey || e.ctrlKey || e.metaKey;
+    onSelectSlot(slotId, isMultiKey);
+    if (isMultiKey || !placement?.photoId) return;
     const photo = photoMap.get(placement.photoId);
     let maxPanX = 1;
     let maxPanY = 1;
@@ -1075,6 +1078,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           const placement = sheet.placements[slot.id];
           const photo = placement?.photoId ? photoMap.get(placement.photoId) : undefined;
           const isSelected = selectedSlotId === slot.id;
+          const isMultiSelected = selectedSlotIds.length > 1 && selectedSlotIds.includes(slot.id);
           const isDragOver = dragHoverSlot === slot.id;
 
           const maskUrl = slot.maskFile ? mediaUrl(`${tplDir}/${slot.maskFile}`) : undefined;
@@ -1324,9 +1328,22 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
                     ? 'ring-3 ring-inset ring-emerald-400 bg-emerald-400/15'
                     : isSelected
                     ? 'ring-2 ring-inset ring-amber-400'
+                    : isMultiSelected
+                    ? 'ring-2 ring-inset ring-sky-400'
                     : 'ring-0 group-hover:ring-1 group-hover:ring-inset group-hover:ring-amber-300/60'
                 }`}
               />
+              {isMultiSelected && (
+                <span
+                  className={`pointer-events-none absolute left-1.5 top-1.5 z-10 rounded px-1.5 py-0.5 text-[9px] font-bold shadow ${
+                    isSelected
+                      ? 'bg-amber-400 text-zinc-950'
+                      : 'bg-sky-500 text-white'
+                  }`}
+                >
+                  ✓ #{index + 1}
+                </span>
+              )}
 
               {photo && isSelected && (
                 <div className="pointer-events-none absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[9px] text-amber-200">
