@@ -194,32 +194,105 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
     scrollLeft: number;
     scrollTop: number;
   } | null>(null);
+  const spaceHeldRef = useRef<boolean>(false);
+  const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
   const quickTextInputRef = useRef<HTMLTextAreaElement>(null);
   const maskAlphaCacheRef = useRef<Map<string, { w: number; h: number; alpha: Uint8Array }>>(new Map());
   const [boxSize, setBoxSize] = useState({ width: 800, height: 300 });
   const [sheetZoom, setSheetZoom] = useState<number>(1);
   const [sheetZoomLocked, setSheetZoomLocked] = useState<boolean>(false);
   const [handPanMode, setHandPanMode] = useState<boolean>(false);
+  const [spacePanActive, setSpacePanActive] = useState<boolean>(false);
 
-  const applySheetZoom = (targetOrUpdater: number | ((cur: number) => number)) => {
+  const applySheetZoom = (
+    targetOrUpdater: number | ((cur: number) => number),
+    focusClient?: { x: number; y: number }
+  ) => {
     const wrap = scrollWrapRef.current;
     const oldZ = sheetZoom;
     const rawNext = typeof targetOrUpdater === 'function' ? targetOrUpdater(oldZ) : targetOrUpdater;
     const nextZ = Math.max(0.5, Math.min(5, Number(rawNext.toFixed(2))));
     if (wrap && nextZ !== oldZ) {
-      const cxRatio = (wrap.scrollLeft + wrap.clientWidth / 2) / Math.max(1, wrap.scrollWidth);
-      const cyRatio = (wrap.scrollTop + wrap.clientHeight / 2) / Math.max(1, wrap.scrollHeight);
+      const rect = wrap.getBoundingClientRect();
+      // Zoom toward mouse pointer when provided (Photoshop-style); otherwise zoom toward viewport center
+      const anchorX = focusClient ? focusClient.x - rect.left : wrap.clientWidth / 2;
+      const anchorY = focusClient ? focusClient.y - rect.top : wrap.clientHeight / 2;
+      const cxRatio = (wrap.scrollLeft + anchorX) / Math.max(1, wrap.scrollWidth);
+      const cyRatio = (wrap.scrollTop + anchorY) / Math.max(1, wrap.scrollHeight);
       setSheetZoom(nextZ);
       requestAnimationFrame(() => {
         if (!scrollWrapRef.current) return;
         const nw = scrollWrapRef.current;
-        nw.scrollLeft = Math.max(0, cxRatio * nw.scrollWidth - nw.clientWidth / 2);
-        nw.scrollTop = Math.max(0, cyRatio * nw.scrollHeight - nw.clientHeight / 2);
+        nw.scrollLeft = Math.max(0, cxRatio * nw.scrollWidth - anchorX);
+        nw.scrollTop = Math.max(0, cyRatio * nw.scrollHeight - anchorY);
       });
     } else {
       setSheetZoom(nextZ);
     }
     if (nextZ <= 1.01) setHandPanMode(false);
+  };
+
+  // Photoshop-style zoom keyboard shortcuts: Ctrl+ +/-, Ctrl+0 (Fit), Ctrl+1 (200%), Space (hold to pan)
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      const tag = (target as HTMLElement | null)?.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      if (e.code === 'Space' && !e.repeat && !e.ctrlKey && !e.metaKey) {
+        if (sheetZoom > 1.01) {
+          e.preventDefault();
+          spaceHeldRef.current = true;
+          setSpacePanActive(true);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !sheetZoomLocked) {
+        if (e.key === '=' || e.key === '+') {
+          e.preventDefault();
+          applySheetZoom((z) => z + (z >= 2 ? 0.5 : 0.25));
+        } else if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          applySheetZoom((z) => z - (z > 2 ? 0.5 : 0.25));
+        } else if (e.key === '0') {
+          e.preventDefault();
+          applySheetZoom(1);
+        } else if (e.key === '1') {
+          e.preventDefault();
+          applySheetZoom(2);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spaceHeldRef.current = false;
+        setSpacePanActive(false);
+        panSheetScrollRef.current = null;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  });
+
+  const zoomToSelectedSlot = () => {
+    if (!selectedSlotId || !template || sheetZoomLocked) return;
+    const slot = effectiveSlots.find((s) => s.id === selectedSlotId);
+    if (!slot || !scrollWrapRef.current) return;
+    const targetZ = Math.max(1.5, Math.min(3.5, Number((0.72 / Math.max(0.18, slot.width / template.widthPx)).toFixed(2))));
+    const fx = (slot.x + slot.width / 2) / template.widthPx;
+    const fy = (slot.y + slot.height / 2) / template.heightPx;
+    setSheetZoom(targetZ);
+    requestAnimationFrame(() => {
+      const nw = scrollWrapRef.current;
+      if (!nw) return;
+      nw.scrollLeft = Math.max(0, fx * nw.scrollWidth - nw.clientWidth / 2);
+      nw.scrollTop = Math.max(0, fy * nw.scrollHeight - nw.clientHeight / 2);
+    });
   };
   const [dragHoverSlot, setDragHoverSlot] = useState<string | null>(null);
   const [isPanningSlotId, setIsPanningSlotId] = useState<string | null>(null);
@@ -830,8 +903,8 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
       ref={containerRef}
       className="relative h-full w-full overflow-hidden bg-zinc-950/95"
     >
-      {/* Top-Right Sheet Workspace Zoom Bar (with Sheet Zoom Lock so photo & sheet zoom never fight) */}
-      <div className="absolute right-3 top-2.5 z-30 flex items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-xl backdrop-blur-md">
+      {/* Top-Right Sheet Workspace Zoom Bar (slider, presets, Focus Slot, Lock, Space+Drag Pan) */}
+      <div className="absolute right-3 top-2.5 z-30 flex max-w-[95%] items-center gap-1 rounded-full border border-zinc-700/90 bg-zinc-900/95 px-2.5 py-1 text-[11px] shadow-xl backdrop-blur-md">
         <button
           type="button"
           onClick={() => setSheetZoomLocked((v) => !v)}
@@ -847,30 +920,43 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           }
         >
           {sheetZoomLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-          {sheetZoomLocked ? 'Locked' : 'Lock'}
+          <span className="hidden sm:inline">{sheetZoomLocked ? 'Locked' : 'Lock'}</span>
         </button>
         <button
           type="button"
           disabled={sheetZoomLocked}
-          onClick={() =>
-            applySheetZoom((z) => z - (z > 2 ? 0.5 : 0.25))
-          }
+          onClick={() => applySheetZoom((z) => z - (z > 2 ? 0.5 : 0.25))}
           className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
-          title="Zoom out sheet"
+          title="Zoom out sheet (Ctrl + -)"
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
-        <span className="min-w-11 text-center font-semibold text-zinc-100">
-          {Math.round(sheetZoom * 100)}%
-        </span>
+        <input
+          type="range"
+          min={50}
+          max={500}
+          step={5}
+          disabled={sheetZoomLocked}
+          value={Math.round(sheetZoom * 100)}
+          onChange={(e) => applySheetZoom(Number(e.target.value) / 100)}
+          title="Drag to smoothly zoom sheet (50% – 500%)"
+          className="hidden h-1 w-20 cursor-pointer accent-amber-500 disabled:cursor-not-allowed disabled:opacity-35 md:block"
+        />
         <button
           type="button"
           disabled={sheetZoomLocked}
-          onClick={() =>
-            applySheetZoom((z) => z + (z >= 2 ? 0.5 : 0.25))
-          }
+          onClick={() => applySheetZoom(1)}
+          title="Click to reset zoom to Fit (Ctrl + 0)"
+          className="min-w-11 rounded-full px-1 py-0.5 text-center font-semibold text-zinc-100 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {Math.round(sheetZoom * 100)}%
+        </button>
+        <button
+          type="button"
+          disabled={sheetZoomLocked}
+          onClick={() => applySheetZoom((z) => z + (z >= 2 ? 0.5 : 0.25))}
           className="rounded-full p-1 text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35"
-          title="Zoom in sheet up to 500% (or Ctrl + Mouse Wheel)"
+          title="Zoom in sheet up to 500% (Ctrl + Wheel or Ctrl + +)"
         >
           <ZoomIn className="h-3.5 w-3.5" />
         </button>
@@ -880,7 +966,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             type="button"
             disabled={sheetZoomLocked}
             onClick={() => applySheetZoom(preset)}
-            className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 sm:inline ${
+            className={`hidden rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 lg:inline ${
               Math.abs(sheetZoom - preset) < 0.05
                 ? 'bg-amber-500 text-zinc-950'
                 : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
@@ -889,19 +975,30 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
             {preset === 1 ? 'Fit' : `${Math.round(preset * 100)}%`}
           </button>
         ))}
+        {selectedSlotId && !sheetZoomLocked && (
+          <button
+            type="button"
+            onClick={zoomToSelectedSlot}
+            className="flex items-center gap-1 rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-semibold text-amber-300 transition hover:bg-amber-500 hover:text-zinc-950"
+            title="Zoom directly onto the selected photo frame"
+          >
+            <Maximize2 className="h-3 w-3" />
+            <span className="hidden sm:inline">Focus</span>
+          </button>
+        )}
         {sheetZoom > 1.01 && (
           <button
             type="button"
             onClick={() => setHandPanMode((v) => !v)}
             className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
-              handPanMode
+              handPanMode || spacePanActive
                 ? 'bg-sky-500 text-zinc-950'
                 : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
             }`}
-            title="Hand tool: drag anywhere to scroll across zoomed sheet (or middle-mouse drag)"
+            title="Hand tool: drag anywhere to scroll across zoomed sheet (or hold Space / middle-mouse drag)"
           >
             <Hand className="h-3 w-3" />
-            Pan
+            <span className="hidden sm:inline">Pan</span>
           </button>
         )}
       </div>
@@ -912,13 +1009,34 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
             if (sheetZoomLocked) return;
-            const step = sheetZoom >= 2 ? 0.35 : 0.2;
+            const step = sheetZoom >= 2 ? 0.3 : 0.15;
             const delta = e.deltaY < 0 ? step : -step;
-            applySheetZoom((z) => z + delta);
+            applySheetZoom((z) => z + delta, { x: e.clientX, y: e.clientY });
           }
         }}
+        onTouchStart={(e) => {
+          if (e.touches.length === 2 && !sheetZoomLocked) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchStateRef.current = { startDist: Math.hypot(dx, dy), startZoom: sheetZoom };
+          }
+        }}
+        onTouchMove={(e) => {
+          const ps = pinchStateRef.current;
+          if (e.touches.length === 2 && ps && !sheetZoomLocked) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+            const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            const ratio = Math.hypot(dx, dy) / Math.max(1, ps.startDist);
+            applySheetZoom(ps.startZoom * ratio, { x: midX, y: midY });
+          }
+        }}
+        onTouchEnd={() => {
+          pinchStateRef.current = null;
+        }}
         onPointerDown={(e) => {
-          if ((handPanMode || e.button === 1) && scrollWrapRef.current) {
+          if ((handPanMode || spaceHeldRef.current || e.button === 1) && scrollWrapRef.current) {
             e.preventDefault();
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             panSheetScrollRef.current = {
@@ -939,14 +1057,14 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
         onPointerUp={() => {
           panSheetScrollRef.current = null;
         }}
-        className={`h-full w-full overflow-auto ${handPanMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        className={`h-full w-full overflow-auto ${handPanMode || spacePanActive ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         <div className="flex min-h-full min-w-full p-6 pb-20 sm:p-8 sm:pb-20">
       {/* Sheet Paper Surface (m-auto lets all 4 zoomed edges scroll cleanly without left/top clip!) */}
       <div
         ref={paperRef}
         onPointerMove={(e) => {
-          if (handPanMode || panSheetScrollRef.current) return;
+          if (handPanMode || spaceHeldRef.current || panSheetScrollRef.current) return;
           void handleGlobalBoxDragMove(e);
         }}
         onPointerUp={() => {
@@ -954,7 +1072,7 @@ export const SheetCanvas: React.FC<SheetCanvasProps> = ({
           dragSlotGeomRef.current = null;
         }}
         onPointerDown={(e) => {
-          if (handPanMode || e.button === 1 || eyedropperTextId || !designUnlocked) return;
+          if (handPanMode || spaceHeldRef.current || e.button === 1 || eyedropperTextId || !designUnlocked) return;
           const aboveHit = findHitElementAt(aboveElements, e.clientX, e.clientY);
           if (aboveHit) {
             startElementDrag(e, aboveHit, 'move');

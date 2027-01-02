@@ -269,6 +269,30 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
   };
 
   const [autoBusy, setAutoBusy] = useState(false);
+  const [openLightTone, setOpenLightTone] = useState(true);
+  const [openPresence, setOpenPresence] = useState(false);
+  const beforeSnapshotRef = React.useRef<PhotoAdjustments | null>(null);
+  const [comparingBefore, setComparingBefore] = useState(false);
+
+  const startCompareBefore = () => {
+    if (!selectedSlotId || comparingBefore) return;
+    beforeSnapshotRef.current = { ...adj };
+    setComparingBefore(true);
+    setAdj({ ...DEFAULT_ADJUSTMENTS });
+  };
+
+  const endCompareBefore = () => {
+    if (!comparingBefore || !beforeSnapshotRef.current) return;
+    const saved = beforeSnapshotRef.current;
+    beforeSnapshotRef.current = null;
+    setComparingBefore(false);
+    setAdj(saved);
+  };
+
+  const lightKeys = ['brightness', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'warmth', 'tint'] as const;
+  const presenceKeys = ['dehaze', 'clarity', 'vibrance', 'saturation', 'sharpness', 'vignette', 'grain'] as const;
+  const lightActive = lightKeys.some((k) => ((adj[k] as number | undefined) ?? 0) !== 0);
+  const presenceActive = presenceKeys.some((k) => ((adj[k] as number | undefined) ?? 0) !== 0);
 
   const handleIphoneAutoEnhance = () => {
     if (!selectedSlotId || !selectedPhoto) return;
@@ -502,12 +526,13 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   adjustments={adj}
                 />
 
-                {/* Copy / Paste / Apply Sheet */}
-                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                {/* Copy / Paste / All Slots / Before-After Compare */}
+                <div className="grid grid-cols-4 gap-1 text-[10px]">
                   <button
                     type="button"
                     onClick={() => onCopyAdjustments(adj)}
                     className="flex items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 py-1.5 text-zinc-200 hover:bg-zinc-700"
+                    title="Copy all edits from this photo"
                   >
                     <ClipboardCopy className="h-3 w-3" /> Copy
                   </button>
@@ -516,6 +541,7 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     disabled={!copiedAdjustments}
                     onClick={() => copiedAdjustments && setAdj(copiedAdjustments)}
                     className="flex items-center justify-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 py-1.5 text-zinc-200 hover:bg-zinc-700 disabled:opacity-40"
+                    title="Paste copied edits"
                   >
                     <ClipboardPaste className="h-3 w-3" /> Paste
                   </button>
@@ -523,8 +549,24 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                     type="button"
                     onClick={() => onApplyAdjustmentsToSheet(adj)}
                     className="flex items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 py-1.5 font-semibold text-amber-200 hover:bg-amber-500/25"
+                    title="Apply edits to all photo frames on this sheet"
                   >
-                    <Sparkles className="h-3 w-3" /> All Slots
+                    <Sparkles className="h-3 w-3" /> All
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={startCompareBefore}
+                    onPointerUp={endCompareBefore}
+                    onPointerLeave={endCompareBefore}
+                    onPointerCancel={endCompareBefore}
+                    className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 font-semibold transition ${
+                      comparingBefore
+                        ? 'border-sky-400 bg-sky-500 text-zinc-950'
+                        : 'border-zinc-700 bg-zinc-800 text-sky-300 hover:bg-zinc-700'
+                    }`}
+                    title="Hold to view original unedited photo (Before / After)"
+                  >
+                    <Eye className="h-3 w-3" /> {comparingBefore ? 'Orig' : 'B/A'}
                   </button>
                 </div>
 
@@ -652,58 +694,195 @@ export const PhotoEditorInspector: React.FC<PhotoEditorInspectorProps> = ({
                   </div>
                 </div>
 
-                {/* Camera Raw Style Sliders */}
-                <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-zinc-300">
-                      Light &amp; Color Grading
-                    </span>
+                {/* Collapsible Light & Tone Section (double-click any slider/label to reset to 0!) */}
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/60">
+                  <div className="flex items-center justify-between px-3 py-2">
                     <button
                       type="button"
-                      onClick={() => setAdj({ ...DEFAULT_ADJUSTMENTS })}
-                      className="text-[10px] text-zinc-400 underline hover:text-amber-300"
+                      onClick={() => setOpenLightTone((v) => !v)}
+                      className="flex flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-200 hover:text-amber-300"
                     >
-                      Reset
+                      <span>{openLightTone ? '▾' : '▸'}</span>
+                      <span>Light &amp; Tone</span>
+                      {lightActive && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
                     </button>
+                    <div className="flex items-center gap-2">
+                      {lightActive && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAdj({
+                              brightness: 0,
+                              contrast: 0,
+                              highlights: 0,
+                              shadows: 0,
+                              whites: 0,
+                              blacks: 0,
+                              warmth: 0,
+                              tint: 0,
+                            })
+                          }
+                          className="text-[10px] text-zinc-400 hover:text-amber-300"
+                          title="Reset Light & Tone sliders"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAdj({ ...DEFAULT_ADJUSTMENTS })}
+                        className="text-[10px] text-zinc-500 underline hover:text-amber-300"
+                        title="Reset every edit on this photo"
+                      >
+                        Reset All
+                      </button>
+                    </div>
                   </div>
+                  {openLightTone && (
+                    <div className="space-y-2 border-t border-zinc-800/80 px-3 pb-3 pt-2">
+                      {(
+                        [
+                          ['brightness', 'Exposure', -50, 50, undefined],
+                          ['contrast', 'Contrast', -50, 50, undefined],
+                          ['highlights', 'Highlights', -50, 50, undefined],
+                          ['shadows', 'Shadows', -50, 50, undefined],
+                          ['whites', 'Whites', -50, 50, undefined],
+                          ['blacks', 'Blacks', -50, 50, undefined],
+                          ['warmth', 'Temp (Warmth)', -50, 50, 'linear-gradient(to right, #3b82f6, #71717a, #f59e0b)'],
+                          ['tint', 'Tint (Green/Mag)', -50, 50, 'linear-gradient(to right, #22c55e, #71717a, #ec4899)'],
+                        ] as const
+                      ).map(([key, label, min, max, trackGrad]) => {
+                        const val = (adj[key] as number | undefined) ?? 0;
+                        return (
+                          <div key={key}>
+                            <div
+                              onDoubleClick={() => setAdj({ [key]: 0 })}
+                              title="Double-click to reset to 0"
+                              className="mb-0.5 flex cursor-pointer select-none justify-between text-[10px]"
+                            >
+                              <span className={val !== 0 ? 'font-medium text-zinc-200' : 'text-zinc-400'}>
+                                {label}
+                              </span>
+                              <span
+                                className={`tabular-nums ${
+                                  val !== 0 ? 'font-semibold text-amber-400' : 'text-zinc-500'
+                                }`}
+                              >
+                                {val > 0 ? `+${val}` : val}
+                              </span>
+                            </div>
+                            {trackGrad ? (
+                              <div
+                                style={{ background: trackGrad }}
+                                className="flex h-2.5 items-center rounded-full"
+                              >
+                                <input
+                                  type="range"
+                                  min={min}
+                                  max={max}
+                                  value={val}
+                                  onDoubleClick={() => setAdj({ [key]: 0 })}
+                                  onChange={(e) => setAdj({ [key]: Number(e.target.value) })}
+                                  className="h-2.5 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-zinc-950 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow"
+                                />
+                              </div>
+                            ) : (
+                              <input
+                                type="range"
+                                min={min}
+                                max={max}
+                                value={val}
+                                onDoubleClick={() => setAdj({ [key]: 0 })}
+                                onChange={(e) => setAdj({ [key]: Number(e.target.value) })}
+                                className="w-full cursor-pointer accent-amber-500"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
-                  {(
-                    [
-                      ['brightness', 'Exposure / Brightness', -50, 50],
-                      ['contrast', 'Contrast', -50, 50],
-                      ['highlights', 'Highlights', -50, 50],
-                      ['shadows', 'Shadows', -50, 50],
-                      ['whites', 'Whites', -50, 50],
-                      ['blacks', 'Blacks', -50, 50],
-                      ['dehaze', 'Dehaze', -50, 100],
-                      ['clarity', 'Clarity / Texture', -50, 100],
-                      ['vibrance', 'Vibrance', -50, 50],
-                      ['saturation', 'Saturation', -50, 50],
-                      ['warmth', 'Warmth (Temp)', -50, 50],
-                      ['tint', 'Tint (Green/Magenta)', -50, 50],
-                      ['sharpness', 'Sharpness', 0, 100],
-                      ['vignette', 'Vignette', 0, 100],
-                      ['grain', 'Film Grain', 0, 100],
-                    ] as const
-                  ).map(([key, label, min, max]) => {
-                    const val = (adj[key] as number | undefined) ?? 0;
-                    return (
-                      <div key={key}>
-                        <div className="flex justify-between text-[10px] text-zinc-400">
-                          <span>{label}</span>
-                          <span>{val}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={min}
-                          max={max}
-                          value={val}
-                          onChange={(e) => setAdj({ [key]: Number(e.target.value) })}
-                          className="w-full accent-amber-500"
-                        />
-                      </div>
-                    );
-                  })}
+                {/* Collapsible Presence & Detail Section */}
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/60">
+                  <div className="flex items-center justify-between px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setOpenPresence((v) => !v)}
+                      className="flex flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-200 hover:text-amber-300"
+                    >
+                      <span>{openPresence ? '▾' : '▸'}</span>
+                      <span>Presence &amp; Detail</span>
+                      {presenceActive && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
+                    </button>
+                    {presenceActive && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdj({
+                            dehaze: 0,
+                            clarity: 0,
+                            vibrance: 0,
+                            saturation: 0,
+                            sharpness: 0,
+                            vignette: 0,
+                            grain: 0,
+                          })
+                        }
+                        className="text-[10px] text-zinc-400 hover:text-amber-300"
+                        title="Reset Presence & Detail sliders"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  {openPresence && (
+                    <div className="space-y-2 border-t border-zinc-800/80 px-3 pb-3 pt-2">
+                      {(
+                        [
+                          ['dehaze', 'Dehaze', -50, 100],
+                          ['clarity', 'Clarity / Texture', -50, 100],
+                          ['vibrance', 'Vibrance', -50, 50],
+                          ['saturation', 'Saturation', -50, 50],
+                          ['sharpness', 'Sharpness', 0, 100],
+                          ['vignette', 'Vignette', 0, 100],
+                          ['grain', 'Film Grain', 0, 100],
+                        ] as const
+                      ).map(([key, label, min, max]) => {
+                        const val = (adj[key] as number | undefined) ?? 0;
+                        return (
+                          <div key={key}>
+                            <div
+                              onDoubleClick={() => setAdj({ [key]: 0 })}
+                              title="Double-click to reset to 0"
+                              className="mb-0.5 flex cursor-pointer select-none justify-between text-[10px]"
+                            >
+                              <span className={val !== 0 ? 'font-medium text-zinc-200' : 'text-zinc-400'}>
+                                {label}
+                              </span>
+                              <span
+                                className={`tabular-nums ${
+                                  val !== 0 ? 'font-semibold text-amber-400' : 'text-zinc-500'
+                                }`}
+                              >
+                                {val > 0 ? `+${val}` : val}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={min}
+                              max={max}
+                              value={val}
+                              onDoubleClick={() => setAdj({ [key]: 0 })}
+                              onChange={(e) => setAdj({ [key]: Number(e.target.value) })}
+                              className="w-full cursor-pointer accent-amber-500"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Photoshop Camera Raw–Style Tone Curve, 8-Channel HSL Color Mixer & 3-Way Color Grading Wheels */}
